@@ -42,7 +42,8 @@ async function main() {
     ];
     for (const [appId, name, item, detail] of apps) {
       await page.locator(`button[data-media-app="${appId}"]`).click();
-      await page.getByRole('button', { name: new RegExp(`^${item} 1$`) }).waitFor();
+      const itemButton = name === 'CALENDAR' ? page.getByRole('button', { name: /Event 1: Planning/ }) : page.getByRole('button', { name: new RegExp(`^${item} 1$`) });
+      await itemButton.waitFor();
       assert.equal(await page.locator(`input[aria-label="${name} request"]`).count(), 0, `${name} must not render the old request field`);
       assert.equal(await page.getByText('ASK JARVIS').count(), 0, `${name} must not render AI chat`);
       if (name === 'CALENDAR') {
@@ -55,7 +56,7 @@ async function main() {
         await page.keyboard.press('ArrowRight');
         assert.equal(await page.evaluate(() => document.activeElement.textContent), 'NEXT DAY');
       }
-      await page.getByRole('button', { name: `${item} 1` }).focus();
+      await itemButton.focus();
       await page.keyboard.press('Enter');
       await page.getByText(detail).waitFor();
       await page.getByRole('button', { name: 'BACK TO MEDIA' }).click();
