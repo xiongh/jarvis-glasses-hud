@@ -118,6 +118,23 @@
     if (error?.category === 'network-unreachable') return `${title} NETWORK UNAVAILABLE · CHECK CONNECTION THEN RETRY`;
     return `${title} COULD NOT BE READ · RETRY`;
   }
+  function safeCalendarModel(value) {
+    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value.date || '') || typeof value.timeZone !== 'string' || value.timeZone.length > 64) return null;
+    const validEvent = (event) => Number.isInteger(event?.number) && event.number >= 1 && event.number <= 10 && typeof event.summary === 'string' && event.summary.length <= 180 && typeof event.start === 'string' && event.start.length <= 80 && typeof event.end === 'string' && event.end.length <= 80 && typeof event.allDay === 'boolean';
+    const validTask = (task) => typeof task?.title === 'string' && task.title.length <= 180 && typeof task.due === 'string' && task.due.length <= 80;
+    return { date: value.date, timeZone: value.timeZone, events: (Array.isArray(value.events) ? value.events : []).filter(validEvent).slice(0, 10).map((event) => ({ number: event.number, summary: event.summary, start: event.start, end: event.end, allDay: event.allDay })), tasks: (Array.isArray(value.tasks) ? value.tasks : []).filter(validTask).slice(0, 5).map((task) => ({ title: task.title, due: task.due })) };
+  }
+  function calendarMinutes(value, date, timeZone, end = false) {
+    if (!value) return end ? 1440 : 0;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value <= date ? (end ? 1440 : 0) : (end ? 1440 : 0);
+    const instant = new Date(value); if (Number.isNaN(instant.getTime())) return end ? 1440 : 0;
+    try { const pieces = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(instant).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value])); return `${pieces.year}-${pieces.month}-${pieces.day}` === date ? Number(pieces.hour) * 60 + Number(pieces.minute) : (end ? 1440 : 0); } catch { return instant.getHours() * 60 + instant.getMinutes(); }
+  }
+  function calendarLayout(model) {
+    const timed = model.events.filter((event) => !event.allDay).map((event) => ({ ...event, startMinute: calendarMinutes(event.start, model.date, model.timeZone), endMinute: Math.max(calendarMinutes(event.end, model.date, model.timeZone, true), calendarMinutes(event.start, model.date, model.timeZone) + 20) })).filter((event) => event.startMinute < 1440 && event.endMinute > 0).sort((a, b) => a.startMinute - b.startMinute || a.endMinute - b.endMinute);
+    const active = []; for (const event of timed) { for (let i = active.length - 1; i >= 0; i -= 1) if (active[i].endMinute <= event.startMinute) active.splice(i, 1); const used = new Set(active.map((item) => item.column)); event.column = [...Array(4).keys()].find((column) => !used.has(column)) ?? 3; active.push(event); event.columns = Math.max(1, active.length); for (const item of active) item.columns = Math.max(item.columns || 1, event.columns); }
+    return { allDay: model.events.filter((event) => event.allDay), timed };
+  }
   function isConversationRecapRequest(value) {
     const text = String(value || '').normalize('NFKC').toLowerCase();
     return /\b(?:summari[sz](?:e|es)|summeri[sz](?:e|es)|recap)\b/.test(text) && /\b(?:we|conversation|chat|talked|discussed|just)\b/.test(text);
@@ -694,7 +711,7 @@
         if (value.analysis !== undefined && (!value.analysis || typeof value.analysis.instruction !== 'string' || typeof value.analysis.text !== 'string' || value.analysis.instruction.length > 1200 || value.analysis.text.length > 6000)) throw new Error('Google read response was invalid.');
         const diagnostic = value?.diagnostic;
         if (diagnostic && typeof diagnostic === 'object' && ['provider-read', 'provider-response', 'grant-read', 'grant-refresh'].includes(diagnostic.stage) && /^[a-z0-9_-]{1,48}$/.test(diagnostic.category || '') && (diagnostic.providerStatus === undefined || Number.isInteger(diagnostic.providerStatus) && diagnostic.providerStatus >= 400 && diagnostic.providerStatus <= 599)) onDiagnostic({ stage: 'google-read-command', state: 'provider-failure', status: diagnostic.providerStatus, category: diagnostic.category });
-        return value;
+        const calendar = safeCalendarModel(value.calendar); return { ...value, ...(calendar ? { calendar } : {}) };
       },
       ...(deviceReadOnly ? {} : { connect: (apps) => request(appsWorker, '/v1/owner/google/oauth/start', { method: 'POST', body: { apps }, csrf: true, stage: 'google-oauth-start' }), access: (action, apps) => request(appsWorker, '/v1/owner/google/apps/access', { method: 'POST', body: { action, apps }, csrf: true, stage: `google-app-${action}` }) }),
     });
@@ -842,7 +859,7 @@
       sheets: { grant: 'google-sheets', title: 'SHEETS', collection: 'SPREADSHEETS', initial: 'SHOW MY GOOGLE SHEETS', itemLabel: 'SHEET', select: (n) => `READ SHEET ${n}` },
       tasks: { grant: 'google-tasks', title: 'TASKS', collection: 'TASKS', initial: 'SHOW MY UNFINISHED TASKS', itemLabel: 'TASK', select: (n) => `SHOW TASK ${n}` },
     });
-    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', initialized: false, detail: false, dateOffset: 0 }]));
+    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
     const clearYoutubeProgress = () => { if (youtubeProgressTimer) clearInterval(youtubeProgressTimer); youtubeProgressTimer = null; };
@@ -975,7 +992,7 @@
       if (!screen || !view || view.busy) return;
       const message = String(command || '').trim();
       if (!message || message.length > 1200) { view.status = `${screen.title} REQUEST IS UNAVAILABLE`; render(hud.snapshot()); return; }
-      view.busy = true; view.result = ''; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
+      view.busy = true; view.result = ''; view.calendar = null; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
       try {
         if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return; }
         // The glasses do not create a pairing code. A fresh, associated
@@ -984,7 +1001,7 @@
         // session on every read, so logout and expiry fail closed.
         if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
         const result = await deviceApps.readCommand(message);
-        view.result = String(result?.content || 'No matching information was found.'); view.detail = detail;
+        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || null; view.detail = detail;
         view.status = googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
@@ -1051,10 +1068,25 @@
         addControl('REFRESH', () => { if (view.detail) { view.detail = false; } loadGoogleBrowser(state.mediaAppId); });
         addControl('BACK TO MEDIA', () => hud.back());
         outlet.append(controls);
+        if (state.mediaAppId === 'calendar' && view.calendar && !view.detail) {
+          const model = calendarLayout(view.calendar), day = make('section', 'calendar-day', ''); day.setAttribute('aria-label', `Calendar timeline for ${view.calendar.date}`);
+          const allDay = make('section', 'calendar-all-day', ''); allDay.append(make('strong', 'calendar-section-title', 'ALL DAY & TASKS'));
+          const topItems = [...model.allDay.map((event) => ({ label: event.summary, number: event.number, kind: 'ALL DAY' })), ...view.calendar.tasks.map((task) => ({ label: task.title, number: 0, kind: 'TASK' }))];
+          if (topItems.length) topItems.forEach((item) => { const node = item.number ? make('button', 'calendar-top-item', `${item.kind} · ${item.label}`) : make('p', 'calendar-top-item calendar-task', `${item.kind} · ${item.label}`); if (item.number) { node.type = 'button'; node.dataset.appFocus = 'true'; node.addEventListener('click', () => { void runGoogleAppCommand('calendar', app.select(item.number), true); }); } allDay.append(node); });
+          else allDay.append(make('p', 'calendar-empty-top', 'NO ALL-DAY EVENTS OR OPEN TASKS'));
+          day.append(allDay);
+          const timeline = make('section', 'calendar-timeline', ''); timeline.setAttribute('aria-label', 'Hourly calendar timeline');
+          for (let hour = 0; hour < 24; hour += 1) { const label = make('span', 'calendar-hour', `${String(hour).padStart(2, '0')}:00`); label.style.top = `${(hour / 24) * 100}%`; timeline.append(label); }
+          model.timed.forEach((event) => { const button = make('button', 'calendar-event', event.summary); button.type = 'button'; button.dataset.appFocus = 'true'; button.dataset.calendarEvent = String(event.number); button.style.top = `${Math.max(0, event.startMinute / 14.4)}%`; button.style.height = `${Math.max(4, Math.min(100, (event.endMinute - event.startMinute) / 14.4))}%`; button.style.left = `${9 + event.column * (88 / event.columns)}%`; button.style.width = `${Math.max(18, 86 / event.columns)}%`; button.setAttribute('aria-label', `Event ${event.number}: ${event.summary}`); button.addEventListener('click', () => { void runGoogleAppCommand('calendar', app.select(event.number), true); }); timeline.append(button); });
+          const now = new Date(); let nowMinutes = -1; try { const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: view.calendar.timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value])); if (`${parts.year}-${parts.month}-${parts.day}` === view.calendar.date) nowMinutes = Number(parts.hour) * 60 + Number(parts.minute); } catch {}
+          if (nowMinutes >= 0) { const indicator = make('span', 'calendar-now', 'NOW'); indicator.style.top = `${(nowMinutes / 14.4)}%`; timeline.append(indicator); }
+          day.append(timeline); outlet.append(day);
+          queueMicrotask(() => { const target = timeline.querySelector(nowMinutes >= 0 ? '.calendar-now' : '.calendar-event'); target?.scrollIntoView?.({ block: 'center', behavior: 'auto' }); });
+        }
         if (view.result) {
-          const result = make('pre', 'copy', view.result); result.setAttribute('aria-label', `${app.title} read-only result`); outlet.append(result);
+          if (!(state.mediaAppId === 'calendar' && view.calendar && !view.detail)) { const result = make('pre', 'copy', view.result); result.setAttribute('aria-label', `${app.title} read-only result`); outlet.append(result); }
           const numbered = [...view.result.matchAll(/^\s*(\d{1,2})\.\s+.+$/gm)].map((match) => Number(match[1])).filter((number, index, values) => number >= 1 && number <= 10 && values.indexOf(number) === index);
-          if (!view.detail && numbered.length) { const choices = make('div', 'hud-youtube-nav', ''); choices.setAttribute('aria-label', `${app.title} item selection`); numbered.forEach((number) => { const button = make('button', 'action hud-youtube-tab', `${app.itemLabel} ${number}`); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', () => { void runGoogleAppCommand(state.mediaAppId, app.select(number), true); }); choices.append(button); }); outlet.append(choices); }
+          if (!view.detail && numbered.length && !(state.mediaAppId === 'calendar' && view.calendar)) { const choices = make('div', 'hud-youtube-nav', ''); choices.setAttribute('aria-label', `${app.title} item selection`); numbered.forEach((number) => { const button = make('button', 'action hud-youtube-tab', `${app.itemLabel} ${number}`); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', () => { void runGoogleAppCommand(state.mediaAppId, app.select(number), true); }); choices.append(button); }); outlet.append(choices); }
         }
         outlet.append(make('p', 'copy hud-youtube-help', 'READ-ONLY · CONNECTIONS AND ACCOUNT MANAGEMENT STAY IN THE JARVIS PHONE APP'));
         return;
@@ -1369,5 +1401,5 @@
     }
     boot(document);
   }, { once: true });
-  return { MENU, MEDIA_APPS, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
+  return { MENU, MEDIA_APPS, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, safeCalendarModel, calendarMinutes, calendarLayout, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
 }));
