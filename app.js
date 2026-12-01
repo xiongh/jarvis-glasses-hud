@@ -130,6 +130,21 @@
     const instant = new Date(value); if (Number.isNaN(instant.getTime())) return end ? 1440 : 0;
     try { const pieces = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(instant).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value])); return `${pieces.year}-${pieces.month}-${pieces.day}` === date ? Number(pieces.hour) * 60 + Number(pieces.minute) : (end ? 1440 : 0); } catch { return instant.getHours() * 60 + instant.getMinutes(); }
   }
+  // Presentation only: retain the original ISO instants for layout and relay
+  // commands, but consistently show a compact 12-hour clock to the wearer.
+  function calendarDisplayTime(value, timeZone) {
+    const instant = new Date(value);
+    if (Number.isNaN(instant.getTime())) return '';
+    try { return new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: '2-digit', hour12: true }).format(instant); } catch { return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }).format(instant); }
+  }
+  function calendarDisplayRange(start, end, timeZone) {
+    const startText = calendarDisplayTime(start, timeZone), endText = calendarDisplayTime(end, timeZone);
+    return startText && endText ? `${startText} – ${endText}` : startText || endText;
+  }
+  function calendarHourLabel(hour) {
+    const normalized = ((Number(hour) % 24) + 24) % 24;
+    return `${normalized % 12 || 12} ${normalized < 12 ? 'AM' : 'PM'}`;
+  }
   function calendarLayout(model) {
     const timed = model.events.filter((event) => !event.allDay).map((event) => ({ ...event, startMinute: calendarMinutes(event.start, model.date, model.timeZone), endMinute: Math.max(calendarMinutes(event.end, model.date, model.timeZone, true), calendarMinutes(event.start, model.date, model.timeZone) + 20) })).filter((event) => event.startMinute < 1440 && event.endMinute > 0).sort((a, b) => a.startMinute - b.startMinute || a.endMinute - b.endMinute);
     const active = []; for (const event of timed) { for (let i = active.length - 1; i >= 0; i -= 1) if (active[i].endMinute <= event.startMinute) active.splice(i, 1); const used = new Set(active.map((item) => item.column)); event.column = [...Array(4).keys()].find((column) => !used.has(column)) ?? 3; active.push(event); event.columns = Math.max(1, active.length); for (const item of active) item.columns = Math.max(item.columns || 1, event.columns); }
@@ -992,7 +1007,8 @@
       if (!screen || !view || view.busy) return;
       const message = String(command || '').trim();
       if (!message || message.length > 1200) { view.status = `${screen.title} REQUEST IS UNAVAILABLE`; render(hud.snapshot()); return; }
-      view.busy = true; view.result = ''; view.calendar = null; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
+      const retainedCalendar = detail ? view.calendar : null;
+      view.busy = true; view.result = ''; view.calendar = retainedCalendar; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
       try {
         if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return; }
         // The glasses do not create a pairing code. A fresh, associated
@@ -1001,7 +1017,14 @@
         // session on every read, so logout and expiry fail closed.
         if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
         const result = await deviceApps.readCommand(message);
-        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || null; view.detail = detail;
+        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.detail = detail;
+        if (appId === 'calendar' && detail && view.calendar) {
+          const selected = view.calendar.events.find((event) => String(message).match(new RegExp(`\\b${event.number}\\b`)));
+          if (selected && !selected.allDay) {
+            const range = calendarDisplayRange(selected.start, selected.end, view.calendar.timeZone);
+            if (range && !view.result.includes(range)) view.result = `${range}\n${view.result}`;
+          }
+        }
         view.status = googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
@@ -1076,10 +1099,10 @@
           else allDay.append(make('p', 'calendar-empty-top', 'NO ALL-DAY EVENTS OR OPEN TASKS'));
           day.append(allDay);
           const timeline = make('section', 'calendar-timeline', ''); timeline.setAttribute('aria-label', 'Hourly calendar timeline');
-          for (let hour = 0; hour < 24; hour += 1) { const label = make('span', 'calendar-hour', `${String(hour).padStart(2, '0')}:00`); label.style.top = `${(hour / 24) * 100}%`; timeline.append(label); }
-          model.timed.forEach((event) => { const button = make('button', 'calendar-event', event.summary); button.type = 'button'; button.dataset.appFocus = 'true'; button.dataset.calendarEvent = String(event.number); button.style.top = `${Math.max(0, event.startMinute / 14.4)}%`; button.style.height = `${Math.max(4, Math.min(100, (event.endMinute - event.startMinute) / 14.4))}%`; button.style.left = `${9 + event.column * (88 / event.columns)}%`; button.style.width = `${Math.max(18, 86 / event.columns)}%`; button.setAttribute('aria-label', `Event ${event.number}: ${event.summary}`); button.addEventListener('click', () => { void runGoogleAppCommand('calendar', app.select(event.number), true); }); timeline.append(button); });
+          for (let hour = 0; hour < 24; hour += 1) { const label = make('span', 'calendar-hour', calendarHourLabel(hour)); label.style.top = `${(hour / 24) * 100}%`; timeline.append(label); }
+          model.timed.forEach((event) => { const range = calendarDisplayRange(event.start, event.end, view.calendar.timeZone); const button = make('button', 'calendar-event', range ? `${event.summary}\n${range}` : event.summary); button.type = 'button'; button.dataset.appFocus = 'true'; button.dataset.calendarEvent = String(event.number); button.style.top = `${Math.max(0, event.startMinute / 14.4)}%`; button.style.height = `${Math.max(4, Math.min(100, (event.endMinute - event.startMinute) / 14.4))}%`; button.style.left = `${9 + event.column * (88 / event.columns)}%`; button.style.width = `${Math.max(18, 86 / event.columns)}%`; button.setAttribute('aria-label', `Event ${event.number}: ${event.summary}${range ? `, ${range}` : ''}`); button.addEventListener('click', () => { void runGoogleAppCommand('calendar', app.select(event.number), true); }); timeline.append(button); });
           const now = new Date(); let nowMinutes = -1; try { const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: view.calendar.timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value])); if (`${parts.year}-${parts.month}-${parts.day}` === view.calendar.date) nowMinutes = Number(parts.hour) * 60 + Number(parts.minute); } catch {}
-          if (nowMinutes >= 0) { const indicator = make('span', 'calendar-now', 'NOW'); indicator.style.top = `${(nowMinutes / 14.4)}%`; timeline.append(indicator); }
+          if (nowMinutes >= 0) { const indicator = make('span', 'calendar-now', `NOW · ${calendarDisplayTime(now.toISOString(), view.calendar.timeZone)}`); indicator.style.top = `${(nowMinutes / 14.4)}%`; timeline.append(indicator); }
           day.append(timeline); outlet.append(day);
           queueMicrotask(() => { const target = timeline.querySelector(nowMinutes >= 0 ? '.calendar-now' : '.calendar-event'); target?.scrollIntoView?.({ block: 'center', behavior: 'auto' }); });
         }
@@ -1401,5 +1424,5 @@
     }
     boot(document);
   }, { once: true });
-  return { MENU, MEDIA_APPS, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, safeCalendarModel, calendarMinutes, calendarLayout, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
+  return { MENU, MEDIA_APPS, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, safeCalendarModel, calendarMinutes, calendarDisplayTime, calendarDisplayRange, calendarHourLabel, calendarLayout, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
 }));
