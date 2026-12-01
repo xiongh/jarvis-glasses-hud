@@ -24,7 +24,7 @@ async function main() {
     try {
       response.setHeader('content-type', types[extname(safe)] || 'application/octet-stream');
       let content = readFileSync(join(root, safe));
-      if (safe === 'index.html') content = String(content).replace('<script src="./youtube-player.js"></script>', `${stagingConfig}<script src="./youtube-player.js"></script>`);
+      if (safe === 'index.html') content = String(content).replace('<script src="./connectors.js"></script>', `${stagingConfig}<script src="./connectors.js"></script>`);
       response.end(content);
     } catch { response.statusCode = 404; response.end('not found'); }
   });
