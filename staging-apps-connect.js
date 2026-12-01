@@ -80,12 +80,32 @@
     disconnect?.addEventListener('click', async () => { if (!windowObject.confirm?.('Disconnect Google from JARVIS? This revokes JARVIS access and may require Google confirmation.')) return; reconnectApps = [...new Set(grant?.apps || selected(documentObject, 'staging-google-app'))]; setBusy(true); try { await request(config.appsWorker, '/v1/owner/google/grant', undefined, { method: 'DELETE', connectedApps: true }); await refreshGoogle(); say('Google was disconnected. Choose Reconnect Google to authorize the previous app selection again.'); } catch (error) { say(messageFor(error, 'disconnect')); } finally { setBusy(false); } });
     logout.addEventListener('click', async () => { setBusy(true); try { await request(config.authWorker, '/v1/logout', {}, { headers: { 'X-Jarvis-HUD': 'lock' } }); } catch {} finally { authenticated = false; grant = null; showHub(false); setBusy(false); say('Owner session logged out.'); } });
     showHub(false); setBusy(false);
+    // A valid HttpOnly phone session is enough to rebuild the short-lived
+    // Connected Apps cookie. Do this on every normal page load so a refresh
+    // never asks for a passkey merely because the browser was reopened.
+    const restorePhoneSession = async () => {
+      setBusy(true);
+      try {
+        await establishConnectedAppsSession();
+        await refreshGoogle();
+        authenticated = true; showHub(true);
+        say('Phone session restored. Connection status refreshed.');
+        return true;
+      } catch (error) {
+        authenticated = false; grant = null; showHub(false);
+        // A missing or revoked Auth cookie is expected after logout/expiry;
+        // leave the normal Face ID/passkey action visible without a false
+        // error. Other failures remain visible and actionable.
+        if (Number(error?.status) !== 401) say(messageFor(error, 'authenticate'));
+        return false;
+      } finally { setBusy(false); }
+    };
     // The callback is allowed to return only to this exact HTTPS page. Its
     // Connected Apps session is HttpOnly, so a successful status read is the
     // authentication check; no OAuth material is placed in the URL or page.
     if (new URLSearchParams(String(windowObject.location?.search || '')).get('google') === 'complete') {
       setBusy(true); void refreshGoogle().then(() => { authenticated = true; showHub(true); say('Google authorization complete. Connection status refreshed.'); try { windowObject.history?.replaceState?.({}, '', connectionsReturnTo()); } catch {} }).catch((error) => { say(messageFor(error, 'authenticate')); }).finally(() => { setBusy(false); });
-    }
+    } else void restorePhoneSession();
     return { state: () => authenticated ? 'authenticated' : 'unauthenticated', refreshGoogle };
   }
   function autoMount(windowObject = globalThis) { const documentObject = windowObject.document; const start = () => { try { mount(documentObject, windowObject, windowObject.navigator || globalThis.navigator, windowObject.fetch || globalThis.fetch); } catch {} }; if (!documentObject) return false; if (documentObject.readyState === 'loading') { documentObject.addEventListener('DOMContentLoaded', start, { once: true }); return true; } start(); return true; }

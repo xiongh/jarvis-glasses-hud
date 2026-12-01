@@ -573,7 +573,7 @@
     const key = navigationKey(event);
     if (!['connect-apps', 'media-device-access'].includes(hud.snapshot().screen)) return false;
     if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName) && key !== 'Escape') return true;
-    if (key === 'Escape' || key === 'Backspace') { event.preventDefault(); hud.back(); return true; }
+    if (key === 'Escape' || key === 'Backspace' || event.key === 'BrowserBack' || event.key === 'GoBack') { event.preventDefault(); hud.back(); return true; }
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) {
       event.preventDefault();
       const controls = [...outlet.querySelectorAll('[data-connectors-focus]:not(:disabled)')];
@@ -602,7 +602,7 @@
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) {
       event.preventDefault();
       const controls = [...outlet.querySelectorAll('[data-app-focus]:not(:disabled)')];
-      if (controls.length) { const current = controls.indexOf(document.activeElement); const direction = ['ArrowUp', 'ArrowLeft'].includes(key) ? -1 : 1; controls[(current + direction + controls.length) % controls.length].focus(); }
+      if (controls.length) { const current = controls.indexOf(document.activeElement); const direction = ['ArrowUp', 'ArrowLeft'].includes(key) ? -1 : 1; const target = controls[(current + direction + controls.length) % controls.length]; target.focus?.({ preventScroll: false }); target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }
       return true;
     }
     if (key === 'Enter' || key === ' ') { event.preventDefault(); if (document.activeElement?.matches?.('[data-app-focus]:not(input)')) document.activeElement.click(); return true; }
@@ -674,7 +674,7 @@
   // This client deliberately keeps only the one-use handoff in memory.  The
   // Connected Apps Worker converts it to an HttpOnly, owner-bound cookie; no
   // No authentication credential or Google credential is ever exposed to HUD JavaScript.
-  function createOwnerAppsClient({ authWorker, appsWorker, fetchImpl = globalThis.fetch, onDiagnostic = () => {} } = {}) {
+  function createOwnerAppsClient({ authWorker, appsWorker, deviceReadOnly = false, fetchImpl = globalThis.fetch, onDiagnostic = () => {} } = {}) {
     const request = async (origin, path, options = {}) => {
       const stage = options.stage || 'unknown'; onDiagnostic({ stage, state: 'attempted' });
       let response;
@@ -689,15 +689,14 @@
       status: () => request(appsWorker, '/v1/owner/google/grant', { stage: 'google-grant-status' }),
       readCommand: async (message) => {
         let timeZone = 'UTC'; try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || timeZone; } catch {}
-        const value = await request(appsWorker, '/v1/owner/google/commands', { method: 'POST', body: { message: String(message || '').trim(), timeZone }, csrf: true, stage: 'google-read-command' });
+        const value = await request(appsWorker, deviceReadOnly ? '/v1/device/google/commands' : '/v1/owner/google/commands', { method: 'POST', body: { message: String(message || '').trim(), timeZone }, csrf: true, stage: 'google-read-command' });
         if (typeof value?.content !== 'string' || value.content.length > 5000) throw new Error('Google read response was invalid.');
         if (value.analysis !== undefined && (!value.analysis || typeof value.analysis.instruction !== 'string' || typeof value.analysis.text !== 'string' || value.analysis.instruction.length > 1200 || value.analysis.text.length > 6000)) throw new Error('Google read response was invalid.');
         const diagnostic = value?.diagnostic;
         if (diagnostic && typeof diagnostic === 'object' && ['provider-read', 'provider-response', 'grant-read', 'grant-refresh'].includes(diagnostic.stage) && /^[a-z0-9_-]{1,48}$/.test(diagnostic.category || '') && (diagnostic.providerStatus === undefined || Number.isInteger(diagnostic.providerStatus) && diagnostic.providerStatus >= 400 && diagnostic.providerStatus <= 599)) onDiagnostic({ stage: 'google-read-command', state: 'provider-failure', status: diagnostic.providerStatus, category: diagnostic.category });
         return value;
       },
-      connect: (apps) => request(appsWorker, '/v1/owner/google/oauth/start', { method: 'POST', body: { apps }, csrf: true, stage: 'google-oauth-start' }),
-      access: (action, apps) => request(appsWorker, '/v1/owner/google/apps/access', { method: 'POST', body: { action, apps }, csrf: true, stage: `google-app-${action}` }),
+      ...(deviceReadOnly ? {} : { connect: (apps) => request(appsWorker, '/v1/owner/google/oauth/start', { method: 'POST', body: { apps }, csrf: true, stage: 'google-oauth-start' }), access: (action, apps) => request(appsWorker, '/v1/owner/google/apps/access', { method: 'POST', body: { action, apps }, csrf: true, stage: `google-app-${action}` }) }),
     });
   }
 
@@ -813,6 +812,10 @@
       if (stage === 'google-grant-status') ownerAppsDiagnostics.googleStatus = state === 'success' ? 'loaded' : state === 'failed' ? 'unavailable' : 'not-attempted';
     };
     const ownerApps = authConfig.workerUrl && relayConfig.workerOrigin ? createOwnerAppsClient({ authWorker: authConfig.workerUrl, appsWorker: relayConfig.workerOrigin, onDiagnostic: updateOwnerAppsDiagnostic }) : null;
+    // This client shares the authenticated glasses session with the phone's
+    // existing Google grant, but is limited server-side to fixed read-only
+    // commands. It has no grant, OAuth, connector-management, or pairing API.
+    const deviceApps = authConfig.workerUrl && relayConfig.workerOrigin ? createOwnerAppsClient({ authWorker: authConfig.workerUrl, appsWorker: relayConfig.workerOrigin, deviceReadOnly: true, onDiagnostic: updateOwnerAppsDiagnostic }) : null;
     const ownerAppsState = { status: ownerApps ? 'Verifying your unlocked owner session…' : 'Google Apps owner authorization is not configured.', busy: false, ready: false, grantState: 'checking', selected: new Set(), connected: new Set(), disabled: new Set() };
     const googleConnectorState = { status: googleConnectors?.available() ? 'Not paired. Start a short-lived phone approval.' : 'Google Apps relay is not configured in this HUD release.', pairing: null, busy: false, result: '' };
     if (googleConnectors?.available()) {
@@ -829,6 +832,7 @@
     let youtubePairCheckBusy = false;
     let googlePairTimer = null;
     let googlePairCheckBusy = false;
+    let deviceAppsReady = false;
     const GOOGLE_APP_SCREENS = Object.freeze({
       gmail: { grant: 'gmail', title: 'GMAIL', collection: 'INBOX', initial: 'SHOW MY LATEST EMAILS', itemLabel: 'EMAIL', select: (n) => `READ EMAIL ${n}` },
       calendar: { grant: 'google-calendar', title: 'CALENDAR', collection: 'TODAY', initial: "WHAT'S ON MY CALENDAR TODAY?", itemLabel: 'EVENT', select: (n) => `SHOW CALENDAR EVENT ${n}` },
@@ -973,23 +977,17 @@
       if (!message || message.length > 1200) { view.status = `${screen.title} REQUEST IS UNAVAILABLE`; render(hud.snapshot()); return; }
       view.busy = true; view.result = ''; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
       try {
-        // A device capability lives in IndexedDB, not in page memory. Restore
-        // it before rejecting a launch after a Web App resume or cache reload.
-        if (!googleConnectors?.paired()) await googleAppsActions.restore();
-        if (!googleConnectors?.paired()) {
-          await beginGooglePairing();
-          view.status = googleConnectorState.pairing
-            ? `${screen.title} AWAITS PHONE APPROVAL · ENTER THE PAIRING ID AND CODE ON CONNECTIONS`
-            : `${screen.title} NEEDS PHONE APPROVAL · OPEN CONNECT APPS`;
-          return;
-        }
-        if (!googleConnectors.apps.includes(screen.grant)) {
-          view.status = `${screen.title} WAS NOT APPROVED FOR THIS DEVICE`;
-          return;
-        }
-        view.result = String(await googleConnectors.runCommand(message) || 'No matching information was found.'); view.detail = detail;
-        view.status = googleAppOutcomeLabel(screen.title, googleConnectors.lastResult);
+        if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return; }
+        // The glasses do not create a pairing code. A fresh, associated
+        // glasses session exchanges an opaque handoff for a HttpOnly,
+        // read-only relay session. The relay validates the parent phone
+        // session on every read, so logout and expiry fail closed.
+        if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
+        const result = await deviceApps.readCommand(message);
+        view.result = String(result?.content || 'No matching information was found.'); view.detail = detail;
+        view.status = googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
+        if (error?.status === 401) deviceAppsReady = false;
         view.status = googleAppFailureLabel(screen.title, error);
       } finally { view.busy = false; render(hud.snapshot()); }
     };
@@ -1042,13 +1040,6 @@
         outlet.append(make('p', 'eyebrow', 'JARVIS APPS'), make('h1', 'detail-title', app.title));
         const collection = make('p', 'copy', state.mediaAppId === 'calendar' ? `${view.dateOffset === 0 ? 'TODAY' : view.dateOffset > 0 ? `${view.dateOffset} DAY${view.dateOffset === 1 ? '' : 'S'} AHEAD` : `${Math.abs(view.dateOffset)} DAY${Math.abs(view.dateOffset) === 1 ? '' : 'S'} AGO`} · ${localCalendarDate(view.dateOffset)}` : app.collection); collection.dataset.googleBrowser = 'true'; outlet.append(collection);
         const status = make('p', 'status', view.status); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); outlet.append(status);
-        if (googleConnectorState.pairing) {
-          const pairing = make('section', 'google-device-approval', '');
-          pairing.append(make('p', 'copy', 'Phone approval is required once for this glasses device. Open Connections on your phone and enter both values below.'));
-          pairing.append(make('p', 'copy', `PAIRING ID · ${googleConnectorState.pairing.pairingAlias}`));
-          const pairingCode = make('h2', 'hud-youtube-pair-code', googleConnectorState.pairing.userCode); pairingCode.setAttribute('role', 'status'); pairingCode.setAttribute('aria-live', 'polite'); pairing.append(pairingCode);
-          outlet.append(pairing);
-        }
         const controls = make('div', 'hud-youtube-nav', ''); controls.setAttribute('aria-label', `${app.title} browser controls`);
         const addControl = (label, action) => { const button = make('button', 'action hud-youtube-tab', label); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', action); controls.append(button); return button; };
         if (state.mediaAppId === 'calendar') {
@@ -1058,6 +1049,7 @@
         }
         if (view.detail) addControl(`BACK TO ${app.collection}`, () => { view.detail = false; loadGoogleBrowser(state.mediaAppId); });
         addControl('REFRESH', () => { if (view.detail) { view.detail = false; } loadGoogleBrowser(state.mediaAppId); });
+        addControl('BACK TO MEDIA', () => hud.back());
         outlet.append(controls);
         if (view.result) {
           const result = make('pre', 'copy', view.result); result.setAttribute('aria-label', `${app.title} read-only result`); outlet.append(result);
@@ -1065,7 +1057,7 @@
           if (!view.detail && numbered.length) { const choices = make('div', 'hud-youtube-nav', ''); choices.setAttribute('aria-label', `${app.title} item selection`); numbered.forEach((number) => { const button = make('button', 'action hud-youtube-tab', `${app.itemLabel} ${number}`); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', () => { void runGoogleAppCommand(state.mediaAppId, app.select(number), true); }); choices.append(button); }); outlet.append(choices); }
         }
         outlet.append(make('p', 'copy hud-youtube-help', 'READ-ONLY · CONNECTIONS AND ACCOUNT MANAGEMENT STAY IN THE JARVIS PHONE APP'));
-        const backButton = make('button', 'action', 'BACK TO MEDIA'); backButton.type = 'button'; backButton.dataset.appFocus = 'true'; backButton.addEventListener('click', () => hud.back()); outlet.append(backButton); return;
+        return;
       }
       if (state.screen === 'chat') {
         outlet.append(make('p', 'eyebrow', 'JARVIS AI'), make('h1', 'detail-title', 'AI CHAT'));
@@ -1298,6 +1290,7 @@
     };
     hud = createHud({ render });
     document.addEventListener?.('jarvis-session-locked', () => {
+      deviceAppsReady = false;
       chatRequestGeneration += 1; chatBusy = false; lastChatTransport = { category: 'none', status: null }; conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); pendingChatMessage = ''; retryChatMessage = ''; lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; visibleConversation = 'glm';
     });
     const googleAppsActions = createGoogleAppsActions({ state: googleConnectorState, connector: googleConnectors, hud, render });
