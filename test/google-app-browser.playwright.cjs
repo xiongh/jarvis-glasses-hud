@@ -81,6 +81,7 @@ async function main() {
       await page.getByRole('button', { name: 'BACK TO MEDIA' }).click();
     }
     await page.locator('button[data-media-app="drive"]').click();
+    await page.getByRole('button', { name: 'REFRESH' }).click();
     await page.getByRole('button', { name: /^FILE 2:/ }).click();
     await page.getByText('CONTENT DID NOT RENDER').waitFor();
     assert.equal(await page.getByText('READ-ONLY · COMPLETE').count(), 0, 'missing viewer data must never be labelled complete');
