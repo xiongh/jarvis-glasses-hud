@@ -30,7 +30,7 @@ async function main() {
     } catch { response.statusCode = 404; response.end('not found'); }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || chromium.executablePath() });
   try {
     const page = await browser.newPage({ viewport: { width: 600, height: 600 } }); const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));

@@ -43,7 +43,7 @@ async function main() {
   const hud = createServer((request, response) => { response.setHeader('Content-Type', 'text/html'); response.end('<!doctype html><title>HUD cookie test</title>'); });
   await listen(auth); await listen(hud);
   const authOrigin = `http://127.0.0.1:${auth.address().port}`; hudOrigin = `http://127.0.0.1:${hud.address().port}`;
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || chromium.executablePath() });
   try {
     const page = await browser.newPage(); await page.goto(hudOrigin);
     const call = (path, headers = {}) => page.evaluate(async ({ origin, path, headers }) => {

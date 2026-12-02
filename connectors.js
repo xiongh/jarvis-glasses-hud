@@ -54,6 +54,10 @@
     };
     return Object.freeze({
       available:()=>Boolean(enabled&&base),paired:()=>Boolean(deviceToken&&expiresAt>now()),get apps(){return [...apps];},get expiresAt(){return expiresAt;},get persistent(){return persistent;},get lastResult(){return lastResult?{...lastResult,...(lastResult.diagnostic?{diagnostic:{...lastResult.diagnostic}}:{})}:null;},commandHelp,clear,
+      // The caller obtains this response only through the existing HttpOnly
+      // owner-session route. Validation and persistence are identical to a
+      // normal phone-approved pairing response; no owner credential is kept.
+      adopt: async(value)=>acceptRenewal(value),
       restore:async()=>{
         if(restoreInFlight)return restoreInFlight;
         restoreInFlight=(async()=>{

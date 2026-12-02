@@ -764,6 +764,7 @@
     return Object.freeze({
       async authorize() { const handoff = await request(authWorker, '/v1/connected-apps/handoff', { method: 'POST', body: {}, handoff: true, stage: 'handoff-issuance' }); if (!/^[A-Za-z0-9_-]{43}$/.test(handoff.handoff || '')) { const error = new Error('Owner authorization failed.'); error.category = 'invalid-handoff-response'; onDiagnostic({ stage: 'handoff-issuance', state: 'failed', category: error.category }); throw error; } return request(appsWorker, '/v1/owner/session/handoff', { method: 'POST', body: { handoff: handoff.handoff }, handoff: true, stage: 'handoff-redemption' }); },
       status: () => request(appsWorker, '/v1/owner/google/grant', { stage: 'google-grant-status' }),
+      restoreDeviceCapability: () => request(appsWorker, '/v1/device/google/restore', { method: 'POST', body: {}, csrf: true, stage: 'device-capability-restore' }),
       readCommand: async (message) => {
         let timeZone = 'UTC'; try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || timeZone; } catch {}
         const value = await request(appsWorker, deviceReadOnly ? '/v1/device/google/commands' : '/v1/owner/google/commands', { method: 'POST', body: { message: String(message || '').trim(), timeZone }, csrf: true, stage: 'google-read-command' });
@@ -1065,11 +1066,19 @@
         // context between list and detail reads without exposing a phone
         // session, OAuth token, or provider resource identifier to glasses.
         // A display Web App can resume before IndexedDB capability recovery
-        // finishes.  Restore/rotate an already phone-approved capability here
-        // before treating it as absent.  This is fail-closed: restore can only
+        // finishes. Restore/rotate an already phone-approved capability here
+        // before treating it as absent. This is fail-closed: restore can only
         // use the saved, one-time renewal token; it never creates a pairing,
         // owner session, or Google authorization.
         if (!googleConnectors?.paired()) await googleAppsActions.restore();
+        // Existing phone-approved glasses sessions predate the encrypted
+        // device relay and therefore have no IndexedDB renewal record. Migrate
+        // only that already authenticated session into a scoped relay
+        // capability; no pairing request is created on the glasses.
+        if (!googleConnectors?.paired() && deviceApps) {
+          if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
+          await googleConnectors?.adopt?.(await deviceApps.restoreDeviceCapability());
+        }
         if (!googleConnectors?.paired()) { view.status = `${screen.title} NEEDS PHONE APPROVAL · OPEN GOOGLE APPS`; return; }
         const result = await googleConnectors.runCommand(message, { structured: true });
         view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = detail;

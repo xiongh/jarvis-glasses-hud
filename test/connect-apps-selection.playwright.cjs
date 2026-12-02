@@ -1,8 +1,8 @@
 'use strict';
 
-// Browser regression: checkboxes must start clear and directly drive both
-// owner-management actions. All responses are synthetic; no Google account,
-// cookie, or OAuth credential is used.
+// Browser regression: provider management is phone-only. The glasses HUD must
+// not expose Google grant controls or pairing code UI; those owner-management
+// controls are covered by the staging Connections tests.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -27,22 +27,12 @@ async function main() {
   await listen(server); const base = `http://127.0.0.1:${server.address().port}`;
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || chromium.executablePath() });
   try {
-    const page = await browser.newPage(); page.setDefaultTimeout(5_000); page.on('pageerror', (error) => process.stderr.write(`pageerror: ${error.message}\n`)); await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 5_000 }); await page.waitForTimeout(100); if (!(await page.locator('button', { hasText: 'OPEN JARVIS MENU' }).count())) throw new Error(`HUD did not boot: ${await page.locator('body').innerText()}`); await page.locator('button', { hasText: 'OPEN JARVIS MENU' }).click(); await page.getByText('CONNECT APPS', { exact: true }).click();
-    await page.locator('input[aria-label="Gmail selection"]').waitFor();
-    assert.equal(await page.locator('input[type=checkbox]:checked').count(), 0);
-    assert.equal(await page.getByText('CONNECT SELECTED APPS', { exact: true }).isDisabled(), true);
-    await page.locator('input[aria-label="Gmail selection"]').check();
-    assert.equal(await page.locator('input[type=checkbox]:checked').count(), 1);
-    assert.equal(await page.getByText('CONNECT SELECTED APPS', { exact: true }).isDisabled(), false);
-    await page.locator('input[aria-label="Google Calendar selection"]').focus(); await page.keyboard.press('Space');
-    assert.equal(await page.locator('input[type=checkbox]:checked').count(), 2);
-    await page.locator('input[aria-label="Gmail selection"]').uncheck();
-    assert.equal(await page.locator('input[aria-label="Google Calendar selection"]').isChecked(), true);
-    await page.getByText('SELECT ALL', { exact: true }).click(); assert.equal(await page.locator('input[type=checkbox]:checked').count(), 7);
-    await page.getByText('CLEAR SELECTION', { exact: true }).click(); assert.equal(await page.locator('input[type=checkbox]:checked').count(), 0);
-    await page.locator('input[aria-label="Gmail selection"]').check(); page.once('dialog', (dialog) => dialog.accept()); await page.getByText('DISCONNECT SELECTED APPS', { exact: true }).click();
-    await page.getByText('Gmail · DISABLED IN JARVIS').waitFor(); assert.equal(await page.locator('input[type=checkbox]:checked').count(), 0);
-    process.stdout.write(JSON.stringify({ result: 'passed', directCheckboxes: true }) + '\n');
+    const page = await browser.newPage(); page.setDefaultTimeout(5_000); page.on('pageerror', (error) => process.stderr.write(`pageerror: ${error.message}\n`)); await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 5_000 }); await page.waitForTimeout(100); if (!(await page.locator('button', { hasText: 'OPEN JARVIS MENU' }).count())) throw new Error(`HUD did not boot: ${await page.locator('body').innerText()}`); await page.locator('button', { hasText: 'OPEN JARVIS MENU' }).click(); await page.getByRole('button', { name: /^MEDIA/ }).click();
+    assert.equal(await page.getByText('CONNECT APPS', { exact: true }).count(), 0);
+    assert.equal(await page.locator('input[type=checkbox]').count(), 0);
+    assert.equal(await page.getByText(/PAIRING ID|EIGHT-DIGIT CODE/i).count(), 0);
+    assert.equal(await page.getByText(/CONNECTIONS AND ACCOUNT MANAGEMENT STAY IN THE JARVIS PHONE APP/i).count(), 0, 'management help appears only after an app is opened');
+    process.stdout.write(JSON.stringify({ result: 'passed', phoneOnlyManagement: true }) + '\n');
   } finally { await browser.close(); await close(server); }
 }
 main().catch((error) => { console.error(error.stack || error.message); process.exitCode = 1; });
