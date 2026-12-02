@@ -167,6 +167,11 @@
     if (value.sheet && Array.isArray(value.sheet.tabs) && Array.isArray(value.sheet.rows)) viewer.sheet = { tabs: value.sheet.tabs.filter((tab) => typeof tab === 'string').slice(0, 20), activeTab: typeof value.sheet.activeTab === 'string' ? value.sheet.activeTab.slice(0, 120) : '', startRow: Number.isInteger(value.sheet.startRow) ? value.sheet.startRow : 1, rows: value.sheet.rows.filter(Array.isArray).slice(0, 40).map((row) => row.filter((cell) => typeof cell === 'string').slice(0, 26).map((cell) => cell.slice(0, 240))) };
     return viewer;
   }
+  function safeViewerStatus(value) {
+    if (!value || typeof value !== 'object' || typeof value.present !== 'boolean' || !['none', 'calendar-event', 'task', 'document', 'sheet', 'pdf', 'text', 'table'].includes(value.kind)) return null;
+    const count = (key, max) => Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= max ? value[key] : 0;
+    return { present: value.present, kind: value.kind, textChars: count('textChars', 6000), blocks: count('blocks', 60), rows: count('rows', 40), tabs: count('tabs', 20) };
+  }
   function googleDocumentBlocks(content, limit = 18) {
     const text = String(content || '').replace(/\r/g, '').trim(); if (!text) return [];
     const lines = text.split(/\n{1,2}/).flatMap((line) => line.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || []).map((line) => line.trim()).filter(Boolean);
@@ -901,7 +906,7 @@
       sheets: { grant: 'google-sheets', title: 'SHEETS', collection: 'SPREADSHEETS', initial: 'SHOW MY GOOGLE SHEETS', itemLabel: 'SHEET', select: (n) => `READ SHEET ${n}` },
       tasks: { grant: 'google-tasks', title: 'TASKS', collection: 'TASKS', initial: 'SHOW MY UNFINISHED TASKS', itemLabel: 'TASK', select: (n) => `SHOW TASK ${n}` },
     });
-    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, initialized: false, detail: false, dateOffset: 0 }]));
+    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, viewerStatus: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
     const clearYoutubeProgress = () => { if (youtubeProgressTimer) clearInterval(youtubeProgressTimer); youtubeProgressTimer = null; };
@@ -1044,7 +1049,7 @@
         // session on every read, so logout and expiry fail closed.
         if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
         const result = await deviceApps.readCommand(message);
-        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.detail = detail;
+        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus); view.detail = detail;
         if (appId === 'calendar' && detail && view.calendar) {
           const selected = view.calendar.events.find((event) => String(message).match(new RegExp(`\\b${event.number}\\b`)));
           if (selected && !selected.allDay) {
@@ -1052,7 +1057,8 @@
             if (range && !view.result.includes(range)) view.result = `${range}\n${view.result}`;
           }
         }
-        view.status = googleAppOutcomeLabel(screen.title, result);
+        const needsViewer = detail && appId !== 'gmail';
+        view.status = needsViewer && !view.viewer ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
         view.status = googleAppFailureLabel(screen.title, error);
@@ -1107,6 +1113,7 @@
         outlet.append(make('p', 'eyebrow', 'JARVIS APPS'), make('h1', 'detail-title', app.title));
         const collection = make('p', 'copy', state.mediaAppId === 'calendar' ? `${view.dateOffset === 0 ? 'TODAY' : view.dateOffset > 0 ? `${view.dateOffset} DAY${view.dateOffset === 1 ? '' : 'S'} AHEAD` : `${Math.abs(view.dateOffset)} DAY${Math.abs(view.dateOffset) === 1 ? '' : 'S'} AGO`} · ${localCalendarDate(view.dateOffset)}` : app.collection); collection.dataset.googleBrowser = 'true'; outlet.append(collection);
         const status = make('p', 'status', view.status); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); outlet.append(status);
+        if (view.detail && !view.viewer && view.viewerStatus) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · RECEIVED ${view.viewerStatus.present ? view.viewerStatus.kind.toUpperCase() : 'NO VIEWER'} · ${view.viewerStatus.textChars} TEXT CHARS · ${view.viewerStatus.blocks} BLOCKS · ${view.viewerStatus.rows} ROWS · ${view.viewerStatus.tabs} TABS`));
         const controls = make('div', 'hud-youtube-nav', ''); controls.setAttribute('aria-label', `${app.title} browser controls`);
         const addControl = (label, action) => { const button = make('button', 'action hud-youtube-tab', label); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', action); controls.append(button); return button; };
         if (state.mediaAppId === 'calendar') {
@@ -1127,7 +1134,7 @@
           const model = calendarLayout(view.calendar), day = make('section', 'calendar-day', ''); day.setAttribute('aria-label', `Calendar timeline for ${view.calendar.date}`);
           const allDay = make('section', 'calendar-all-day', ''); allDay.append(make('strong', 'calendar-section-title', 'ALL DAY & TASKS'));
           const topItems = [...model.allDay.map((event) => ({ label: event.summary, number: event.number, kind: 'ALL DAY', command: app.select(event.number) })), ...view.calendar.tasks.map((task) => ({ label: task.title, number: task.number, kind: 'TASK', command: `SHOW TASK ${task.number}` }))];
-          if (topItems.length) topItems.forEach((item) => { const node = make('button', `calendar-top-item${item.kind === 'TASK' ? ' calendar-task' : ''}`, `${item.kind} · ${item.label}`); node.type = 'button'; node.dataset.appFocus = 'true'; node.addEventListener('click', () => { void runGoogleAppCommand(item.kind === 'TASK' ? 'tasks' : 'calendar', item.command, true); }); allDay.append(node); });
+          if (topItems.length) topItems.forEach((item) => { const node = make('button', `calendar-top-item${item.kind === 'TASK' ? ' calendar-task' : ''}`, `${item.kind} · ${item.label}`); node.type = 'button'; node.dataset.appFocus = 'true'; node.addEventListener('click', () => { void runGoogleAppCommand('calendar', item.command, true); }); allDay.append(node); });
           else allDay.append(make('p', 'calendar-empty-top', 'NO ALL-DAY EVENTS OR OPEN TASKS'));
           day.append(allDay);
           const timeline = make('section', 'calendar-timeline', ''); timeline.setAttribute('aria-label', 'Hourly calendar timeline');

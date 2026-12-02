@@ -19,7 +19,7 @@ async function main() {
     const url = new URL(request.url, 'http://127.0.0.1');
     if (url.pathname === '/auth/v1/connected-apps/handoff') return response.end(JSON.stringify({ handoff: 'a'.repeat(43) }));
     if (url.pathname === '/apps/v1/owner/session/handoff') return response.end(JSON.stringify({ authenticated: true }));
-    if (url.pathname === '/apps/v1/device/google/commands') { let raw = ''; request.on('data', (chunk) => { raw += chunk; }); return request.on('end', () => { const message = JSON.parse(raw).message; const calendar = /CALENDAR/.test(message) && !/SHOW CALENDAR EVENT/.test(message) ? { date: new Date().toISOString().slice(0, 10), timeZone: 'UTC', events: [{ number: 1, summary: 'Planning', start: `${new Date().toISOString().slice(0, 10)}T10:00:00Z`, end: `${new Date().toISOString().slice(0, 10)}T11:00:00Z`, allDay: false }, { number: 2, summary: 'All day review', start: new Date().toISOString().slice(0, 10), end: new Date().toISOString().slice(0, 10), allDay: true }], tasks: [{ number: 1, title: 'Review proposal', due: '' }] } : undefined; const viewer = viewerFor(message); response.end(JSON.stringify({ content: resultFor(message), status: 'completed', ...(calendar ? { calendar } : {}), ...(viewer ? { viewer } : {}) })); }); }
+    if (url.pathname === '/apps/v1/device/google/commands') { let raw = ''; request.on('data', (chunk) => { raw += chunk; }); return request.on('end', () => { const message = JSON.parse(raw).message; const calendar = /CALENDAR/.test(message) && !/SHOW CALENDAR EVENT/.test(message) ? { date: new Date().toISOString().slice(0, 10), timeZone: 'UTC', events: [{ number: 1, summary: 'Planning', start: `${new Date().toISOString().slice(0, 10)}T10:00:00Z`, end: `${new Date().toISOString().slice(0, 10)}T11:00:00Z`, allDay: false }, { number: 2, summary: 'All day review', start: new Date().toISOString().slice(0, 10), end: new Date().toISOString().slice(0, 10), allDay: true }], tasks: [{ number: 1, title: 'Review proposal', due: '' }] } : undefined; const viewer = viewerFor(message); const viewerStatus = { present: Boolean(viewer), kind: viewer?.kind || 'none', textChars: viewer?.text.length || 0, blocks: viewer?.blocks?.length || 0, rows: viewer?.sheet?.rows?.length || 0, tabs: viewer?.sheet?.tabs?.length || 0 }; response.end(JSON.stringify({ content: resultFor(message), status: 'completed', ...(calendar ? { calendar } : {}), ...(viewer ? { viewer } : {}), viewerStatus })); }); }
     const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const safe = normalize(relative).replace(/^([.][.][\\/])+/, '');
     try {
@@ -53,6 +53,11 @@ async function main() {
         assert.equal(await page.getByRole('button', { name: /Event 1: Planning/ }).count(), 1, 'Calendar renders a selectable positioned event');
         assert.equal(await page.getByText('12 AM').count(), 1, 'Calendar begins its visible day labels at midnight in 12-hour time');
         assert.equal(await page.getByText('10:00 AM – 11:00 AM').count(), 1, 'Calendar displays event ranges in 12-hour time');
+        await page.getByRole('button', { name: /TASK · Review proposal/ }).click();
+        await page.locator('.google-viewer-task').waitFor();
+        assert.equal(await page.getByText('Review all changes').count(), 1, 'Calendar task selection renders its typed task detail in the active Calendar view');
+        await page.getByRole('button', { name: 'BACK TO CALENDAR' }).click();
+        await page.getByRole('button', { name: /Event 1: Planning/ }).waitFor();
         await page.getByRole('button', { name: 'PREVIOUS DAY' }).focus();
         await page.keyboard.press('ArrowRight');
         assert.equal(await page.evaluate(() => document.activeElement.textContent), 'TODAY', 'Band/D-pad key moves browser focus');
