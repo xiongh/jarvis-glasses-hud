@@ -155,6 +155,16 @@
     }).filter(Boolean);
   }
   const googleAppNativeLabel = (id) => ({ gmail: 'PRIMARY INBOX', contacts: 'ALL CONTACTS', drive: 'MY DRIVE', documents: 'RECENT DOCUMENTS', sheets: 'RECENT SPREADSHEETS', tasks: 'MY TASKS' }[id] || 'READ-ONLY RESULTS');
+  const googleRowKind = (appId, title) => appId === 'drive' && /^\[FOLDER\]\s*/i.test(title) ? 'folder' : appId === 'gmail' ? 'mail' : appId === 'contacts' ? 'contact' : appId === 'documents' ? 'document' : appId === 'sheets' ? 'sheet' : appId === 'tasks' ? 'task' : 'file';
+  const googleRowTitle = (title) => String(title || '').replace(/^\[FOLDER\]\s*/i, '').trim();
+  function googleSheetGrid(content, limit = 12) {
+    return String(content || '').split(/\r?\n/).filter(Boolean).slice(0, limit).map((line) => line.split('|').map((cell) => cell.trim().slice(0, 120)).slice(0, 8)).filter((row) => row.length > 0);
+  }
+  function googleDocumentBlocks(content, limit = 18) {
+    const text = String(content || '').replace(/\r/g, '').trim(); if (!text) return [];
+    const lines = text.split(/\n{1,2}/).flatMap((line) => line.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || []).map((line) => line.trim()).filter(Boolean);
+    return lines.slice(0, limit).map((line, index) => ({ text: line.slice(0, 420), heading: index === 0 && line.length <= 100 }));
+  }
   function calendarLayout(model) {
     const timed = model.events.filter((event) => !event.allDay).map((event) => ({ ...event, startMinute: calendarMinutes(event.start, model.date, model.timeZone), endMinute: Math.max(calendarMinutes(event.end, model.date, model.timeZone, true), calendarMinutes(event.start, model.date, model.timeZone) + 20) })).filter((event) => event.startMinute < 1440 && event.endMinute > 0).sort((a, b) => a.startMinute - b.startMinute || a.endMinute - b.endMinute);
     const active = []; for (const event of timed) { for (let i = active.length - 1; i >= 0; i -= 1) if (active[i].endMinute <= event.startMinute) active.splice(i, 1); const used = new Set(active.map((item) => item.column)); event.column = [...Array(4).keys()].find((column) => !used.has(column)) ?? 3; active.push(event); event.columns = Math.max(1, active.length); for (const item of active) item.columns = Math.max(item.columns || 1, event.columns); }
@@ -1118,18 +1128,30 @@
         }
         if (view.result) {
           const nativeRows = state.mediaAppId !== 'calendar' && !view.detail ? googleListRows(view.result) : [];
+          if (state.mediaAppId === 'contacts') nativeRows.sort((left, right) => googleRowTitle(left.title).localeCompare(googleRowTitle(right.title)));
           if (nativeRows.length) {
             const browser = make('section', `google-native-browser google-native-${state.mediaAppId}`, ''); browser.setAttribute('aria-label', `${app.title} ${googleAppNativeLabel(state.mediaAppId).toLowerCase()}`);
             browser.append(make('strong', 'google-native-caption', googleAppNativeLabel(state.mediaAppId)));
             nativeRows.forEach((item) => {
-              const button = make('button', 'google-native-row', ''); button.type = 'button'; button.dataset.appFocus = 'true'; button.dataset.googleItem = String(item.number); button.disabled = view.busy;
-              button.append(make('span', 'google-native-index', String(item.number)), make('strong', 'google-native-title', item.title), ...(item.meta ? [make('small', 'google-native-meta', item.meta)] : []));
-              button.setAttribute('aria-label', `${app.itemLabel} ${item.number}: ${item.title}${item.meta ? `, ${item.meta}` : ''}`);
-              button.addEventListener('click', () => { void runGoogleAppCommand(state.mediaAppId, app.select(item.number), true); }); browser.append(button);
+              const kind = googleRowKind(state.mediaAppId, item.title), title = googleRowTitle(item.title);
+              const button = make('button', `google-native-row google-native-${kind}`, ''); button.type = 'button'; button.dataset.appFocus = 'true'; button.dataset.googleItem = String(item.number); button.disabled = view.busy;
+              const icon = make('span', 'google-native-icon', kind === 'mail' ? '✉' : kind === 'contact' ? '●' : kind === 'folder' ? '▰' : kind === 'document' ? '▤' : kind === 'sheet' ? '▦' : kind === 'task' ? '✓' : '▱'); icon.setAttribute('aria-hidden', 'true');
+              button.append(icon, make('span', 'google-native-index', String(item.number)), make('strong', 'google-native-title', title), ...(item.meta ? [make('small', 'google-native-meta', item.meta)] : []));
+              button.setAttribute('aria-label', `${app.itemLabel} ${item.number}: ${title}${item.meta ? `, ${item.meta}` : ''}`);
+              button.addEventListener('click', () => { void runGoogleAppCommand(state.mediaAppId, kind === 'folder' ? `OPEN FOLDER ${item.number}` : app.select(item.number), true); }); browser.append(button);
             });
             outlet.append(browser);
           } else if (!(state.mediaAppId === 'calendar' && view.calendar && !view.detail)) {
-            const result = make('pre', view.detail ? 'google-native-detail' : 'copy google-native-empty', view.result); result.setAttribute('aria-label', `${app.title} read-only result`); outlet.append(result);
+            if (view.detail && state.mediaAppId === 'sheets') {
+              const grid = googleSheetGrid(view.result), sheet = make('section', 'google-sheet-grid', ''); sheet.setAttribute('aria-label', 'Read-only spreadsheet grid');
+              grid.forEach((row, rowIndex) => { const line = make('div', `google-sheet-row${rowIndex === 0 ? ' google-sheet-header' : ''}`, ''); line.append(make('span', 'google-sheet-number', String(rowIndex + 1)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); });
+              outlet.append(sheet);
+            } else if (view.detail && state.mediaAppId === 'documents') {
+              const documentView = make('article', 'google-document-page', ''); documentView.setAttribute('aria-label', 'Read-only Google document');
+              googleDocumentBlocks(view.result).forEach((block) => documentView.append(make(block.heading ? 'h2' : 'p', block.heading ? 'google-document-heading' : 'google-document-paragraph', block.text))); outlet.append(documentView);
+            } else {
+              const result = make('pre', view.detail ? `google-native-detail google-native-${state.mediaAppId}-detail` : 'copy google-native-empty', view.result); result.setAttribute('aria-label', `${app.title} read-only result`); outlet.append(result);
+            }
           }
           const numbered = [...view.result.matchAll(/^\s*(\d{1,2})\.\s+.+$/gm)].map((match) => Number(match[1])).filter((number, index, values) => number >= 1 && number <= 10 && values.indexOf(number) === index);
           if (!view.detail && numbered.length && !nativeRows.length && !(state.mediaAppId === 'calendar' && view.calendar)) { const choices = make('div', 'hud-youtube-nav', ''); choices.setAttribute('aria-label', `${app.title} item selection`); numbered.forEach((number) => { const button = make('button', 'action hud-youtube-tab', `${app.itemLabel} ${number}`); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', () => { void runGoogleAppCommand(state.mediaAppId, app.select(number), true); }); choices.append(button); }); outlet.append(choices); }
@@ -1447,5 +1469,5 @@
     }
     boot(document);
   }, { once: true });
-  return { MENU, MEDIA_APPS, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, safeCalendarModel, calendarMinutes, calendarDisplayTime, calendarDisplayRange, calendarHourLabel, calendarLayout, googleListRows, googleAppNativeLabel, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
+  return { MENU, MEDIA_APPS, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, safeCalendarModel, calendarMinutes, calendarDisplayTime, calendarDisplayRange, calendarHourLabel, calendarLayout, googleListRows, googleAppNativeLabel, googleRowKind, googleRowTitle, googleSheetGrid, googleDocumentBlocks, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
 }));

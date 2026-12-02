@@ -62,11 +62,15 @@ async function main() {
         await itemButton.focus();
         await page.keyboard.press('Enter');
         await page.getByText(detail).waitFor();
-        assert.equal(await page.locator('.google-native-detail').count(), 1, `${name} uses a readable detail container`);
+        const detailSelector = name === 'DOCS' ? '.google-document-page' : name === 'SHEETS' ? '.google-sheet-grid' : '.google-native-detail';
+        assert.equal(await page.locator(detailSelector).count(), 1, `${name} uses a readable detail container`);
+        if (name === 'DOCS') assert.equal(await page.locator('.google-document-page').count(), 1, 'Docs renders a readable document page');
+        if (name === 'SHEETS') assert.equal(await page.locator('.google-sheet-grid').count(), 1, 'Sheets renders a read-only cell grid');
         const backCollection = { GMAIL: 'INBOX', CONTACTS: 'CONTACTS', DRIVE: 'FILES', DOCS: 'DOCUMENTS', SHEETS: 'SPREADSHEETS', TASKS: 'TASKS' }[name];
         await page.getByRole('button', { name: `BACK TO ${backCollection}` }).click();
         await itemButton.waitFor();
       }
+      if (name === 'DOCS') assert.equal(await page.locator('.google-document-page').count(), 0, 'Docs returns to its own native list after Back');
       await page.getByRole('button', { name: 'BACK TO MEDIA' }).click();
     }
     assert.equal(await page.getByText(/PAIRING ID/).count(), 0, 'the glasses must never render a pairing code');
