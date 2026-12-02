@@ -62,7 +62,7 @@ async function main() {
         assert.equal(await page.locator(`.google-native-${appId}`).count(), 1, `${name} renders its own native-style browse container`);
         await itemButton.focus();
         await page.keyboard.press('Enter');
-        await page.getByText(detail).waitFor();
+        await page.getByText(detail).first().waitFor();
         const detailSelector = ['DRIVE', 'DOCS', 'SHEETS', 'TASKS'].includes(name) ? '.google-viewer' : '.google-native-detail';
         assert.equal(await page.locator(detailSelector).count(), 1, `${name} uses a readable detail container`);
         if (name === 'DOCS') assert.equal(await page.getByText('Decision log').count(), 1, 'Docs renders typed document blocks');
