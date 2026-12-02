@@ -108,6 +108,10 @@
     if (status === 'scope_denied' || status === 'permission_denied') return `${title} GOOGLE PERMISSION NEEDS RECONNECT · OPEN CONNECTIONS ON PHONE`;
     if (status === 'api_unavailable') return `${title} GOOGLE SERVICE IS UNAVAILABLE · RETRY LATER`;
     if (status === 'temporary_error') return `${title} TEMPORARILY UNAVAILABLE · RETRY`;
+    if (status === 'unsupported') return `${title} FORMAT IS NOT SUPPORTED FOR READ-ONLY VIEWING`;
+    if (status === 'unavailable') return `${title} REQUESTED CONTENT IS UNAVAILABLE`;
+    if (status === 'invalid_request') return `${title} REQUEST COULD NOT BE READ`;
+    if (status === 'needs_selection') return `${title} SELECT AN ITEM TO OPEN IT`;
     return `${title} · READ-ONLY · COMPLETE`;
   }
   function googleAppFailureLabel(title, error) {
@@ -666,14 +670,25 @@
     if (key === 'Escape' || key === 'Backspace') { event.preventDefault(); hud.back(); return true; }
     if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return key !== 'Escape';
     const reader = document.activeElement?.closest?.('.google-viewer, .google-email-reader, .google-sheet-grid, .google-document-page, .google-native-detail');
+    const leaveReader = (direction) => {
+      const controls = [...outlet.querySelectorAll('[data-app-focus]:not(:disabled)')];
+      const current = controls.indexOf(reader);
+      if (current < 0 || !controls.length) return false;
+      const target = controls[(current + direction + controls.length) % controls.length];
+      target.focus?.({ preventScroll: false }); target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      return true;
+    };
     if (reader && ['ArrowUp', 'ArrowDown'].includes(key)) {
       // Sheets owns its horizontal/vertical grid inside the outer viewer. On
       // embedded glasses browsers, scroll the element that actually overflows
       // rather than a visible-but-static wrapper.
       const nested = reader.querySelector?.('.google-sheet-grid, .google-document-page');
       const target = nested && nested.scrollHeight > nested.clientHeight ? nested : reader;
-      const delta = (key === 'ArrowUp' ? -1 : 1) * Math.max(96, target.clientHeight * .72);
+      const direction = key === 'ArrowUp' ? -1 : 1;
+      const atEdge = direction < 0 ? target.scrollTop <= 0 : target.scrollTop + target.clientHeight >= target.scrollHeight - 1;
       event.preventDefault();
+      if (atEdge) return leaveReader(direction) || true;
+      const delta = direction * Math.max(96, target.clientHeight * .72);
       if (typeof target.scrollBy === 'function') target.scrollBy({ top: delta, behavior: 'auto' });
       else target.scrollTop += delta;
       return true;
@@ -682,7 +697,10 @@
       const sheet = reader.matches?.('.google-sheet-grid') ? reader : reader.querySelector?.('.google-sheet-grid');
       if (sheet && sheet.scrollWidth > sheet.clientWidth) {
         event.preventDefault();
-        const delta = (key === 'ArrowLeft' ? -1 : 1) * Math.max(96, sheet.clientWidth * .72);
+        const direction = key === 'ArrowLeft' ? -1 : 1;
+        const atEdge = direction < 0 ? sheet.scrollLeft <= 0 : sheet.scrollLeft + sheet.clientWidth >= sheet.scrollWidth - 1;
+        if (atEdge) return leaveReader(direction) || true;
+        const delta = direction * Math.max(96, sheet.clientWidth * .72);
         if (typeof sheet.scrollBy === 'function') sheet.scrollBy({ left: delta, behavior: 'auto' });
         else sheet.scrollLeft += delta;
         return true;
@@ -1073,14 +1091,21 @@
         // route validates the same parent phone session on every request and
         // seals selection context server-side; it cannot manage OAuth, pair
         // devices, or expose a provider resource identifier.
-        if (!googleConnectors?.paired()) await googleAppsActions.restore();
-        let result;
-        if (googleConnectors?.paired()) {
-          result = await googleConnectors.runCommand(message, { structured: true });
-        } else {
-          if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return; }
+        const performRead = async () => {
+          if (!googleConnectors?.paired()) await googleAppsActions.restore();
+          if (googleConnectors?.paired()) return googleConnectors.runCommand(message, { structured: true });
+          if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return null; }
           if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
-          result = await deviceApps.readCommand(message);
+          return deviceApps.readCommand(message);
+        };
+        let result;
+        try { result = await performRead(); }
+        catch (error) {
+          // Google reads are fixed, idempotent requests. A single bounded
+          // retry absorbs a transient Worker/provider 5xx without changing
+          // authorization, selection context, or any account state.
+          if (!Number.isInteger(error?.status) || error.status < 500 || error.status > 599) throw error;
+          result = await performRead();
         }
         view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = detail;
         if (appId === 'calendar' && detail && view.calendar) {
@@ -1091,10 +1116,12 @@
           }
         }
         const hasPresentation = Boolean(view.viewer || (appId === 'gmail' && view.email));
+        const declaredOutcome = String(result?.status || 'completed');
+        const receivedOutcomeInsteadOfViewer = new Set(['empty', 'unsupported', 'unavailable', 'invalid_request', 'needs_selection', 'reconnect_required', 'not_authorized', 'scope_denied', 'permission_denied', 'api_unavailable', 'temporary_error']).has(declaredOutcome);
         // Receipt state is deliberately per app. A successful Sheet must
         // never be reported while rendering a Task (or any other app).
         view.viewerReceipt = { appId: screen.title, detail: Boolean(detail), dataReceived: hasPresentation, rendered: false, ...view.viewerStatus };
-        view.status = detail && !hasPresentation ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
+        view.status = detail && !hasPresentation && !receivedOutcomeInsteadOfViewer ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
         // The staging screen intentionally exposes only a bounded transport
@@ -1163,12 +1190,7 @@
           addControl('TODAY', () => { view.dateOffset = 0; loadGoogleBrowser(state.mediaAppId); });
           addControl('NEXT DAY', () => { view.dateOffset += 1; loadGoogleBrowser(state.mediaAppId); });
         }
-        if (view.detail) {
-          const scrollDetail = (direction) => { const reader = outlet.querySelector('.google-email-reader, .google-document-page, .google-sheet-grid, .google-native-detail, .google-viewer'); reader?.scrollBy?.({ top: direction * Math.max(120, reader.clientHeight * .75), behavior: 'auto' }); };
-          addControl('SCROLL UP', () => scrollDetail(-1));
-          addControl('SCROLL DOWN', () => scrollDetail(1));
-          addControl(`BACK TO ${app.collection}`, () => { view.detail = false; loadGoogleBrowser(state.mediaAppId); });
-        }
+        if (view.detail) addControl(`BACK TO ${app.collection}`, () => { view.detail = false; loadGoogleBrowser(state.mediaAppId); });
         addControl('REFRESH', () => { if (view.detail) { view.detail = false; } loadGoogleBrowser(state.mediaAppId); });
         addControl('BACK TO MEDIA', () => hud.back());
         outlet.append(controls);
@@ -1220,13 +1242,13 @@
               if (view.viewer.kind === 'sheet' || view.viewer.kind === 'table') { const grid = view.viewer.sheet?.rows?.length ? view.viewer.sheet.rows : googleSheetGrid(view.viewer.text), sheet = make('section', 'google-sheet-grid', ''); const width = Math.max(1, ...grid.map((row) => row.length)); const letters = Array.from({ length: width }, (_, index) => String.fromCharCode(65 + index)); const header = make('div', 'google-sheet-row google-sheet-header', ''); header.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(header); grid.forEach((row, rowIndex) => { const line = make('div', 'google-sheet-row', ''); line.append(make('span', 'google-sheet-number', String((view.viewer.sheet?.startRow || 1) + rowIndex)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); }); if (view.viewer.sheet?.tabs?.length) { const tabs = make('p', 'google-sheet-tabs', view.viewer.sheet.tabs.join('  •  ')); viewer.append(tabs); } viewer.append(sheet); }
               else if (view.viewer.kind === 'document' && view.viewer.blocks?.length) view.viewer.blocks.forEach((block) => { if (block.kind === 'table') { const table = make('section', 'google-viewer-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-viewer-table-row', row.join('  |  ')))); viewer.append(table); } else viewer.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-viewer-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
               else String(view.viewer.text).split(/\n{1,2}/).filter(Boolean).forEach((line) => viewer.append(make('p', 'google-viewer-line', line)));
-              outlet.append(viewer); recordVisibleViewer(viewer);
+              outlet.append(viewer); recordVisibleViewer(viewer); queueMicrotask(() => { viewer.focus?.({ preventScroll: true }); });
             } else if (view.detail && state.mediaAppId === 'gmail' && view.email) {
               const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message'); email.tabIndex = 0; email.dataset.appFocus = 'true';
               email.append(make('h2', 'google-email-subject', view.email.subject || '(no subject)'), make('p', 'google-email-meta', `FROM: ${view.email.from || 'unknown sender'}`), ...(view.email.to ? [make('p', 'google-email-meta', `TO: ${view.email.to}`)] : []), ...(view.email.date ? [make('p', 'google-email-meta', view.email.date)] : []));
-              String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email); recordVisibleViewer(email);
+              String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email); recordVisibleViewer(email); queueMicrotask(() => { email.focus?.({ preventScroll: true }); });
             } else if (view.detail) {
-              const missing = make('p', 'google-render-error', 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);
+              const missing = make('p', 'google-render-error', view.result || 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);
             } else {
               const result = make('pre', view.detail ? `google-native-detail google-native-${state.mediaAppId}-detail` : 'copy google-native-empty', view.result); result.setAttribute('aria-label', `${app.title} read-only result`); outlet.append(result);
             }
