@@ -80,8 +80,12 @@ async function main() {
       if (name === 'DOCS') assert.equal(await page.locator('.google-document-page').count(), 0, 'Docs returns to its own native list after Back');
       await page.getByRole('button', { name: 'BACK TO MEDIA' }).click();
     }
+    // Use a fresh HUD runtime so this verifies the actual initial Drive
+    // collection → selection → detail pipeline rather than a prior request.
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'OPEN JARVIS MENU' }).click();
+    await page.getByRole('button', { name: /^MEDIA/ }).click();
     await page.locator('button[data-media-app="drive"]').click();
-    await page.getByRole('button', { name: 'REFRESH' }).click();
     await page.getByRole('button', { name: /^FILE 2:/ }).click();
     await page.getByText('CONTENT DID NOT RENDER').waitFor();
     assert.equal(await page.getByText('READ-ONLY · COMPLETE').count(), 0, 'missing viewer data must never be labelled complete');
