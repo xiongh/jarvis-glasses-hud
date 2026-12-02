@@ -81,7 +81,10 @@ async function verifyDeploymentOnce({ baseUrl, expectedBuildId, fetchImpl, timeo
   return { buildId: manifest.buildId, manifestSha256: health.manifestSha256 };
 }
 
-async function verifyDeployment({ baseUrl, expectedBuildId, fetchImpl, curlImpl, attempts = 6, initialDelayMs = 1000, maxDelayMs = 8000, timeoutMs = 10000, wait = sleep, onRetry = () => {}, onTransportFallback = () => {} }) {
+// Cloudflare asset propagation can legitimately outlast the former ~23-second
+// window. Keep verification fail-closed, but allow a bounded ~47-second
+// staging window before declaring a release unhealthy.
+async function verifyDeployment({ baseUrl, expectedBuildId, fetchImpl, curlImpl, attempts = 9, initialDelayMs = 1000, maxDelayMs = 8000, timeoutMs = 10000, wait = sleep, onRetry = () => {}, onTransportFallback = () => {} }) {
   if (!Number.isInteger(attempts) || attempts < 1) throw new Error('Verification attempts must be a positive integer.');
   const transport = fetchImpl || createResilientFetch({ curlImpl, onFallback: onTransportFallback });
   let lastError;
