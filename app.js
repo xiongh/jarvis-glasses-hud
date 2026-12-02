@@ -114,6 +114,7 @@
     if (error?.status === 401) return `${title} PHONE APPROVAL EXPIRED OR REVOKED · APPROVE AGAIN ON PHONE`;
     if (error?.status === 403) return `${title} REQUEST DENIED BY STAGING POLICY · RELOAD THEN RETRY`;
     if (error?.status === 429) return `${title} REQUEST LIMIT REACHED · WAIT THEN RETRY`;
+    if (error?.status === 503) return `${title} GOOGLE READ SERVICE TEMPORARILY UNAVAILABLE · RETRY`;
     if (error?.category === 'network-timeout') return `${title} NETWORK TIMED OUT · RETRY`;
     if (error?.category === 'network-unreachable') return `${title} NETWORK UNAVAILABLE · CHECK CONNECTION THEN RETRY`;
     if (error?.category === 'network-or-cors') return `${title} AUTHORIZATION RELAY COULD NOT BE REACHED · CHECK STAGING DIAGNOSTICS`;
@@ -677,6 +678,16 @@
       else target.scrollTop += delta;
       return true;
     }
+    if (reader && ['ArrowLeft', 'ArrowRight'].includes(key)) {
+      const sheet = reader.matches?.('.google-sheet-grid') ? reader : reader.querySelector?.('.google-sheet-grid');
+      if (sheet && sheet.scrollWidth > sheet.clientWidth) {
+        event.preventDefault();
+        const delta = (key === 'ArrowLeft' ? -1 : 1) * Math.max(96, sheet.clientWidth * .72);
+        if (typeof sheet.scrollBy === 'function') sheet.scrollBy({ left: delta, behavior: 'auto' });
+        else sheet.scrollLeft += delta;
+        return true;
+      }
+    }
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) {
       event.preventDefault();
       const controls = [...outlet.querySelectorAll('[data-app-focus]:not(:disabled)')];
@@ -920,12 +931,7 @@
       sheets: { grant: 'google-sheets', title: 'SHEETS', collection: 'SPREADSHEETS', initial: 'SHOW MY GOOGLE SHEETS', itemLabel: 'SHEET', select: (n) => `READ SHEET ${n}` },
       tasks: { grant: 'google-tasks', title: 'TASKS', collection: 'TASKS', initial: 'SHOW MY UNFINISHED TASKS', itemLabel: 'TASK', select: (n) => `SHOW TASK ${n}` },
     });
-    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, viewerStatus: null, initialized: false, detail: false, dateOffset: 0 }]));
-    // Staging-only, content-free receipt retained in memory for the current
-    // associated device. It is intentionally reachable from every Google app
-    // screen so a failed viewer does not hide the evidence needed to diagnose
-    // its transport or renderer without exposing provider data or identifiers.
-    let lastGoogleViewerReceipt = null;
+    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, viewerStatus: null, viewerReceipt: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
     const clearYoutubeProgress = () => { if (youtubeProgressTimer) clearInterval(youtubeProgressTimer); youtubeProgressTimer = null; };
@@ -1085,7 +1091,9 @@
           }
         }
         const hasPresentation = Boolean(view.viewer || (appId === 'gmail' && view.email));
-        lastGoogleViewerReceipt = { appId: screen.title, detail: Boolean(detail), rendered: !detail || hasPresentation, ...view.viewerStatus };
+        // Receipt state is deliberately per app. A successful Sheet must
+        // never be reported while rendering a Task (or any other app).
+        view.viewerReceipt = { appId: screen.title, detail: Boolean(detail), dataReceived: hasPresentation, rendered: false, ...view.viewerStatus };
         view.status = detail && !hasPresentation ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
@@ -1147,7 +1155,6 @@
         const collection = make('p', 'copy', state.mediaAppId === 'calendar' ? `${view.dateOffset === 0 ? 'TODAY' : view.dateOffset > 0 ? `${view.dateOffset} DAY${view.dateOffset === 1 ? '' : 'S'} AHEAD` : `${Math.abs(view.dateOffset)} DAY${Math.abs(view.dateOffset) === 1 ? '' : 'S'} AGO`} · ${localCalendarDate(view.dateOffset)}` : app.collection); collection.dataset.googleBrowser = 'true'; outlet.append(collection);
         const status = make('p', 'status', view.status); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); outlet.append(status);
         if (stagingDiagnostics && view.transportDiagnostic) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING RELAY DIAGNOSTIC · STEP ${view.transportDiagnostic.stage} · HTTP ${view.transportDiagnostic.status} · ${view.transportDiagnostic.category}`));
-        if (lastGoogleViewerReceipt) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · ${lastGoogleViewerReceipt.appId} · ${lastGoogleViewerReceipt.detail ? (lastGoogleViewerReceipt.rendered ? 'RENDERED' : 'NOT RENDERED') : 'COLLECTION'} · RECEIVED ${lastGoogleViewerReceipt.present ? lastGoogleViewerReceipt.kind.toUpperCase() : 'NO VIEWER'} · ${lastGoogleViewerReceipt.textChars} TEXT CHARS · ${lastGoogleViewerReceipt.blocks} BLOCKS · ${lastGoogleViewerReceipt.rows} ROWS · ${lastGoogleViewerReceipt.tabs} TABS`));
         if (view.detail && !view.viewer && !(state.mediaAppId === 'gmail' && view.email) && view.viewerStatus) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · RECEIVED ${view.viewerStatus.present ? view.viewerStatus.kind.toUpperCase() : 'NO VIEWER'} · ${view.viewerStatus.textChars} TEXT CHARS · ${view.viewerStatus.blocks} BLOCKS · ${view.viewerStatus.rows} ROWS · ${view.viewerStatus.tabs} TABS`));
         const controls = make('div', 'hud-youtube-nav', ''); controls.setAttribute('aria-label', `${app.title} browser controls`);
         const addControl = (label, action) => { const button = make('button', 'action hud-youtube-tab', label); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', action); controls.append(button); return button; };
@@ -1196,16 +1203,28 @@
             });
             outlet.append(browser);
           } else if (!(state.mediaAppId === 'calendar' && view.calendar && !view.detail)) {
+            const recordVisibleViewer = (element) => {
+              if (!view.viewerReceipt) return;
+              // "received" and "visible" are intentionally separate. A
+              // typed response is not a successful glasses render until its
+              // own current-app element has layout and readable text.
+              const visible = Boolean(element.isConnected && element.getClientRects().length && element.textContent.trim());
+              view.viewerReceipt.rendered = visible;
+              if (!visible) {
+                view.status = `${app.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS`;
+                status.textContent = view.status;
+              }
+            };
             if (view.detail && view.viewer) {
               const viewer = make('article', `google-viewer google-viewer-${view.viewer.kind}`, ''); viewer.setAttribute('aria-label', `Read-only ${view.viewer.kind} viewer`); viewer.tabIndex = 0; viewer.dataset.appFocus = 'true'; viewer.append(make('h2', 'google-viewer-title', view.viewer.title));
               if (view.viewer.kind === 'sheet' || view.viewer.kind === 'table') { const grid = view.viewer.sheet?.rows?.length ? view.viewer.sheet.rows : googleSheetGrid(view.viewer.text), sheet = make('section', 'google-sheet-grid', ''); const width = Math.max(1, ...grid.map((row) => row.length)); const letters = Array.from({ length: width }, (_, index) => String.fromCharCode(65 + index)); const header = make('div', 'google-sheet-row google-sheet-header', ''); header.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(header); grid.forEach((row, rowIndex) => { const line = make('div', 'google-sheet-row', ''); line.append(make('span', 'google-sheet-number', String((view.viewer.sheet?.startRow || 1) + rowIndex)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); }); if (view.viewer.sheet?.tabs?.length) { const tabs = make('p', 'google-sheet-tabs', view.viewer.sheet.tabs.join('  •  ')); viewer.append(tabs); } viewer.append(sheet); }
               else if (view.viewer.kind === 'document' && view.viewer.blocks?.length) view.viewer.blocks.forEach((block) => { if (block.kind === 'table') { const table = make('section', 'google-viewer-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-viewer-table-row', row.join('  |  ')))); viewer.append(table); } else viewer.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-viewer-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
               else String(view.viewer.text).split(/\n{1,2}/).filter(Boolean).forEach((line) => viewer.append(make('p', 'google-viewer-line', line)));
-              outlet.append(viewer);
+              outlet.append(viewer); recordVisibleViewer(viewer);
             } else if (view.detail && state.mediaAppId === 'gmail' && view.email) {
               const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message'); email.tabIndex = 0; email.dataset.appFocus = 'true';
               email.append(make('h2', 'google-email-subject', view.email.subject || '(no subject)'), make('p', 'google-email-meta', `FROM: ${view.email.from || 'unknown sender'}`), ...(view.email.to ? [make('p', 'google-email-meta', `TO: ${view.email.to}`)] : []), ...(view.email.date ? [make('p', 'google-email-meta', view.email.date)] : []));
-              String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email);
+              String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email); recordVisibleViewer(email);
             } else if (view.detail) {
               const missing = make('p', 'google-render-error', 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);
             } else {
@@ -1215,6 +1234,7 @@
           const numbered = [...view.result.matchAll(/^\s*(\d{1,2})\.\s+.+$/gm)].map((match) => Number(match[1])).filter((number, index, values) => number >= 1 && number <= 10 && values.indexOf(number) === index);
           if (!view.detail && numbered.length && !nativeRows.length && !(state.mediaAppId === 'calendar' && view.calendar)) { const choices = make('div', 'hud-youtube-nav', ''); choices.setAttribute('aria-label', `${app.title} item selection`); numbered.forEach((number) => { const button = make('button', 'action hud-youtube-tab', `${app.itemLabel} ${number}`); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', () => { void runGoogleAppCommand(state.mediaAppId, app.select(number), true); }); choices.append(button); }); outlet.append(choices); }
         }
+        if (view.viewerReceipt) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · ${view.viewerReceipt.appId} · ${view.viewerReceipt.detail ? 'DETAIL' : 'COLLECTION'} · DATA ${view.viewerReceipt.dataReceived ? 'RECEIVED' : 'NOT RECEIVED'} ${view.viewerReceipt.present ? view.viewerReceipt.kind.toUpperCase() : 'NO VIEWER'} · VISIBLE ${view.viewerReceipt.rendered ? 'YES' : 'NO'} · ${view.viewerReceipt.textChars} TEXT CHARS · ${view.viewerReceipt.blocks} BLOCKS · ${view.viewerReceipt.rows} ROWS · ${view.viewerReceipt.tabs} TABS`));
         outlet.append(make('p', 'copy hud-youtube-help', 'READ-ONLY · CONNECTIONS AND ACCOUNT MANAGEMENT STAY IN THE JARVIS PHONE APP'));
         return;
       }

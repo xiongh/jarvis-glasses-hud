@@ -16,8 +16,10 @@ function verifyReleaseDirectory({ root, expectedBuildId }) {
   const { value: health } = readJson(path.join(absolute, 'health.json'));
   validateReleaseManifest(manifest, expectedBuildId);
   auditPublication(absolute);
-  const html = fs.readFileSync(path.join(absolute, 'index.html'), 'utf8');
-  if (html.includes('__JARVIS_BUILD_ID__') || !html.includes(`data-build-id="${expectedBuildId}"`)) throw new Error('Visible HUD build ID did not match the release.');
+  for (const htmlFile of ['index.html', 'staging-apps-connect.html']) {
+    const html = fs.readFileSync(path.join(absolute, htmlFile), 'utf8');
+    if (html.includes('__JARVIS_BUILD_ID__') || !html.includes(`data-build-id="${expectedBuildId}"`)) throw new Error(`Visible HUD build ID did not match the release in ${htmlFile}.`);
+  }
   const serviceWorker = fs.readFileSync(path.join(absolute, 'service-worker.js'), 'utf8');
   if (!serviceWorker.includes(`const BUILD_ID = '${expectedBuildId}';`)) throw new Error('Service-worker cache build ID did not match the release.');
   if (health.schema !== 1 || health.status !== 'ok' || health.app !== 'JARVIS HUD' || health.buildId !== expectedBuildId || health.manifestSha256 !== sha256(manifestText)) throw new Error('Release health metadata did not match the staged manifest.');

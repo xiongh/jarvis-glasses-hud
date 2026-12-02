@@ -35,8 +35,11 @@ test('Pages release stamps the visible build ID and verifies static asset integr
   const prepared = prepareRelease({ source: root, output, buildId });
   const verified = verifyReleaseDirectory({ root: output, expectedBuildId: buildId });
   const html = fs.readFileSync(path.join(output, 'index.html'), 'utf8');
+  const connections = fs.readFileSync(path.join(output, 'staging-apps-connect.html'), 'utf8');
   assert.match(html, new RegExp(`data-build-id="${buildId}"`));
   assert.match(html, new RegExp(`BUILD ${buildId}`));
+  assert.match(connections, new RegExp(`data-build-id="${buildId}"`));
+  assert.match(connections, new RegExp(`HUD BUILD ${buildId}`));
   assert.equal(verified.buildId, prepared.manifest.buildId);
 });
 

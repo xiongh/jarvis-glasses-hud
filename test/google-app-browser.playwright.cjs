@@ -90,7 +90,8 @@ async function main() {
           assert.ok(await reader.evaluate((node) => node.scrollTop > 0), 'D-pad down scrolls the readable email container instead of trapping focus on a control');
         }
         if (name === 'DOCS') assert.equal(await page.getByText('Decision log').count(), 1, 'Docs renders typed document blocks');
-        if (name === 'SHEETS') { assert.equal(await page.locator('.google-sheet-grid').count(), 1, 'Sheets renders a read-only cell grid'); assert.equal(await page.getByText('Forecast').count(), 1, 'Sheets renders worksheet tabs'); }
+        if (name === 'SHEETS') { assert.equal(await page.locator('.google-sheet-grid').count(), 1, 'Sheets renders a read-only cell grid'); assert.equal(await page.getByText('Forecast').count(), 1, 'Sheets renders worksheet tabs'); assert.equal(await page.getByText('Travel').count(), 1, 'Sheets renders an actual visible cell value'); assert.match(await page.locator('.google-viewer-diagnostic').last().textContent(), /SHEETS · DETAIL · DATA RECEIVED SHEET · VISIBLE YES/, 'Sheets diagnostic identifies only the current rendered app'); }
+        if (name === 'TASKS') { assert.equal(await page.getByText('Review all changes').count(), 1, 'Tasks renders the selected task detail text'); assert.match(await page.locator('.google-viewer-diagnostic').last().textContent(), /TASKS · DETAIL · DATA RECEIVED TASK · VISIBLE YES/, 'Tasks diagnostic cannot inherit a Sheet receipt'); }
         const backCollection = { GMAIL: 'INBOX', CONTACTS: 'CONTACTS', DRIVE: 'FILES', DOCS: 'DOCUMENTS', SHEETS: 'SPREADSHEETS', TASKS: 'TASKS' }[name];
         await page.getByRole('button', { name: `BACK TO ${backCollection}` }).click();
         await itemButton.waitFor();
@@ -107,7 +108,7 @@ async function main() {
     await page.getByRole('button', { name: /^FILE 2:/ }).click();
     await page.getByText('CONTENT DID NOT RENDER').waitFor();
     assert.equal(await page.getByText('READ-ONLY · COMPLETE').count(), 0, 'missing viewer data must never be labelled complete');
-    assert.equal(await page.getByText(/STAGING VIEWER DIAGNOSTIC · RECEIVED NO VIEWER/).count(), 1, 'the HUD exposes only a content-free diagnostic receipt');
+    assert.equal(await page.getByText(/STAGING VIEWER DIAGNOSTIC · DRIVE · DETAIL · DATA NOT RECEIVED NO VIEWER · VISIBLE NO/).count(), 1, 'the HUD exposes a current-app, content-free diagnostic receipt');
     assert.equal(await page.getByText(/PAIRING ID/).count(), 0, 'the glasses must never render a pairing code');
     assert.ok(relayRequests.includes('/v1/hud/commands'), 'native app viewers must use the device-scoped relay command path');
     assert.deepEqual(errors, [], `uncaught browser errors: ${errors.join('; ')}`);

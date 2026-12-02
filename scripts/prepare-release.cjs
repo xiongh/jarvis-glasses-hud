@@ -34,11 +34,13 @@ function prepareRelease({ source, output, buildId }) {
   const updated = worker.replace(/const BUILD_ID = 'local';/, `const BUILD_ID = '${buildId}';`);
   if (!updated.includes(`const BUILD_ID = '${buildId}';`)) throw new Error('Could not stamp the service worker build ID.');
   fs.writeFileSync(workerPath, updated);
-  const indexPath = path.join(output, 'index.html');
-  const html = fs.readFileSync(indexPath, 'utf8');
-  const buildStampedHtml = html.replaceAll('__JARVIS_BUILD_ID__', buildId);
-  if (buildStampedHtml === html || buildStampedHtml.includes('__JARVIS_BUILD_ID__')) throw new Error('Could not stamp the visible HUD build ID.');
-  fs.writeFileSync(indexPath, buildStampedHtml);
+  for (const htmlFile of ['index.html', 'staging-apps-connect.html']) {
+    const htmlPath = path.join(output, htmlFile);
+    const html = fs.readFileSync(htmlPath, 'utf8');
+    const buildStampedHtml = html.replaceAll('__JARVIS_BUILD_ID__', buildId);
+    if (buildStampedHtml === html || buildStampedHtml.includes('__JARVIS_BUILD_ID__')) throw new Error(`Could not stamp the visible HUD build ID in ${htmlFile}.`);
+    fs.writeFileSync(htmlPath, buildStampedHtml);
+  }
   const files = Object.fromEntries(HASHED_FILES.map((file) => [file, sha256(fs.readFileSync(path.join(output, file)))]));
   const manifest = { schema: 1, app: 'JARVIS HUD', buildId, files };
   verifyManifest(manifest, output);
