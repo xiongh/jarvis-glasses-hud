@@ -1061,26 +1061,21 @@
       const retainedCalendar = detail ? view.calendar : null;
       view.busy = true; view.result = ''; view.calendar = retainedCalendar; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
       try {
-        // Dedicated app browsing must use the exact same device-scoped,
-        // owner-bound relay as AI Chat. It preserves the encrypted selection
-        // context between list and detail reads without exposing a phone
-        // session, OAuth token, or provider resource identifier to glasses.
-        // A display Web App can resume before IndexedDB capability recovery
-        // finishes. Restore/rotate an already phone-approved capability here
-        // before treating it as absent. This is fail-closed: restore can only
-        // use the saved, one-time renewal token; it never creates a pairing,
-        // owner session, or Google authorization.
+        // A relay-paired device uses the newer device-scoped transport. A
+        // device approved before 050ae11 has no persisted relay credential,
+        // so it keeps the owner-verified, fixed read-only route instead. That
+        // route validates the same parent phone session on every request and
+        // seals selection context server-side; it cannot manage OAuth, pair
+        // devices, or expose a provider resource identifier.
         if (!googleConnectors?.paired()) await googleAppsActions.restore();
-        // Existing phone-approved glasses sessions predate the encrypted
-        // device relay and therefore have no IndexedDB renewal record. Migrate
-        // only that already authenticated session into a scoped relay
-        // capability; no pairing request is created on the glasses.
-        if (!googleConnectors?.paired() && deviceApps) {
+        let result;
+        if (googleConnectors?.paired()) {
+          result = await googleConnectors.runCommand(message, { structured: true });
+        } else {
+          if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return; }
           if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
-          await googleConnectors?.adopt?.(await deviceApps.restoreDeviceCapability());
+          result = await deviceApps.readCommand(message);
         }
-        if (!googleConnectors?.paired()) { view.status = `${screen.title} NEEDS PHONE APPROVAL · OPEN GOOGLE APPS`; return; }
-        const result = await googleConnectors.runCommand(message, { structured: true });
         view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = detail;
         if (appId === 'calendar' && detail && view.calendar) {
           const selected = view.calendar.events.find((event) => String(message).match(new RegExp(`\\b${event.number}\\b`)));

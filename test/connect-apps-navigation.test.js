@@ -249,3 +249,20 @@ test('an already-connected owner session can make a read-only AI Chat Google req
   assert.equal(calls[0].init.headers['X-Jarvis-HUD'], 'connected-apps');
   const body = JSON.parse(calls[0].init.body); assert.equal(body.message, "What's on my calendar tomorrow?"); assert.equal(typeof body.timeZone, 'string'); assert.ok(body.timeZone.length > 0);
 });
+
+test('an existing phone-approved glasses session without a relay credential retains the fixed typed viewer route', async () => {
+  const calls = [];
+  const client = createOwnerAppsClient({ authWorker: 'https://auth.example', appsWorker: 'https://apps.example', deviceReadOnly: true, fetchImpl: async (url, init) => {
+    calls.push({ url: String(url), init }); const route = new URL(url).pathname;
+    if (route === '/v1/connected-apps/handoff') return { ok: true, status: 201, json: async () => ({ handoff: 'h'.repeat(43) }) };
+    if (route === '/v1/owner/session/handoff') return { ok: true, status: 200, json: async () => ({ authenticated: true }) };
+    if (route === '/v1/device/google/commands') return { ok: true, status: 200, json: async () => ({ content: 'Project brief', status: 'completed', viewer: { kind: 'document', title: 'Project brief', text: 'Readable content', blocks: [{ kind: 'paragraph', text: 'Readable content' }] }, viewerStatus: { present: true, kind: 'document', textChars: 16, blocks: 1, rows: 0, tabs: 0 } }) };
+    throw new Error(`unexpected route ${route}`);
+  } });
+  await client.authorize();
+  const result = await client.readCommand('READ DOCUMENT 1');
+  assert.equal(calls.some((call) => call.url.endsWith('/v1/hud/pairings')), false, 'legacy recovery must not start a new pairing');
+  const command = calls.find((call) => call.url.endsWith('/v1/device/google/commands'));
+  assert.equal(command.init.credentials, 'include'); assert.equal(command.init.headers['X-Jarvis-HUD'], 'connected-apps');
+  assert.equal(result.viewer.kind, 'document'); assert.equal(result.viewer.blocks[0].text, 'Readable content');
+});
