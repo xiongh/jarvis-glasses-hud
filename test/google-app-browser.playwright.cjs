@@ -42,7 +42,7 @@ async function main() {
     ];
     for (const [appId, name, item, detail] of apps) {
       await page.locator(`button[data-media-app="${appId}"]`).click();
-      const itemButton = name === 'CALENDAR' ? page.getByRole('button', { name: /Event 1: Planning/ }) : page.getByRole('button', { name: new RegExp(`^${item} 1$`) });
+      const itemButton = name === 'CALENDAR' ? page.getByRole('button', { name: /Event 1: Planning/ }) : page.getByRole('button', { name: new RegExp(`^${item} 1:`) });
       await itemButton.waitFor();
       assert.equal(await page.locator(`input[aria-label="${name} request"]`).count(), 0, `${name} must not render the old request field`);
       assert.equal(await page.getByText('ASK JARVIS').count(), 0, `${name} must not render AI chat`);
@@ -57,10 +57,16 @@ async function main() {
         assert.equal(await page.evaluate(() => document.activeElement.textContent), 'TODAY', 'Band/D-pad key moves browser focus');
         await page.keyboard.press('ArrowRight');
         assert.equal(await page.evaluate(() => document.activeElement.textContent), 'NEXT DAY');
+      } else {
+        assert.equal(await page.locator(`.google-native-${appId}`).count(), 1, `${name} renders its own native-style browse container`);
+        await itemButton.focus();
+        await page.keyboard.press('Enter');
+        await page.getByText(detail).waitFor();
+        assert.equal(await page.locator('.google-native-detail').count(), 1, `${name} uses a readable detail container`);
+        const backCollection = { GMAIL: 'INBOX', CONTACTS: 'CONTACTS', DRIVE: 'FILES', DOCS: 'DOCUMENTS', SHEETS: 'SPREADSHEETS', TASKS: 'TASKS' }[name];
+        await page.getByRole('button', { name: `BACK TO ${backCollection}` }).click();
+        await itemButton.waitFor();
       }
-      await itemButton.focus();
-      await page.keyboard.press('Enter');
-      await page.getByText(detail).waitFor();
       await page.getByRole('button', { name: 'BACK TO MEDIA' }).click();
     }
     assert.equal(await page.getByText(/PAIRING ID/).count(), 0, 'the glasses must never render a pairing code');
