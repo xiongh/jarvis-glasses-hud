@@ -116,6 +116,7 @@
     if (error?.status === 429) return `${title} REQUEST LIMIT REACHED · WAIT THEN RETRY`;
     if (error?.category === 'network-timeout') return `${title} NETWORK TIMED OUT · RETRY`;
     if (error?.category === 'network-unreachable') return `${title} NETWORK UNAVAILABLE · CHECK CONNECTION THEN RETRY`;
+    if (error?.category === 'network-or-cors') return `${title} AUTHORIZATION RELAY COULD NOT BE REACHED · CHECK STAGING DIAGNOSTICS`;
     return `${title} COULD NOT BE READ · RETRY`;
   }
   function safeCalendarModel(value) {
@@ -876,15 +877,14 @@
     const phoneCompanionUrl = globalThis.jarvisGoogleConnectors?.normalizeCompanionUrl?.(relayConfig.phoneCompanionUrl) || '';
     // Strict allowlist: this record deliberately never holds request URLs,
     // cookies, credentials, provider data, or server error strings.
-    const ownerAppsDiagnostics = { hud: document.body?.dataset?.jarvisSession === 'authenticated' ? 'active' : 'unavailable', handoffIssuance: 'not-attempted', handoffRedemption: 'not-attempted', session: 'unavailable', googleStatus: 'not-attempted', lastStatus: 'none', category: 'none' };
+    const ownerAppsDiagnostics = { hud: document.body?.dataset?.jarvisSession === 'authenticated' ? 'active' : 'unavailable', handoffIssuance: 'not-attempted', handoffRedemption: 'not-attempted', session: 'unavailable', googleStatus: 'not-attempted', lastStage: 'not-attempted', lastStatus: 'none', category: 'none' };
     const stagingDiagnostics = authConfig.hudOrigin === 'https://jarvis-hud-staging.hlao-xiong.workers.dev' && globalThis.location?.origin === authConfig.hudOrigin;
     const updateOwnerAppsDiagnostic = ({ stage, state, status, category }) => {
       // These fields describe the last *failure*. A successful recovery must
       // not leave a prior revoked-session 401 displayed as current state.
-      if (state === 'attempted' && stage === 'handoff-issuance') { ownerAppsDiagnostics.lastStatus = 'none'; ownerAppsDiagnostics.category = 'none'; }
-      if ((state === 'failed' || state === 'provider-failure') && Number.isInteger(status)) ownerAppsDiagnostics.lastStatus = String(status);
-      if ((state === 'failed' || state === 'provider-failure') && typeof category === 'string') ownerAppsDiagnostics.category = category;
-      if (state === 'success' && stage === 'google-grant-status') { ownerAppsDiagnostics.lastStatus = 'none'; ownerAppsDiagnostics.category = 'none'; }
+      if (state === 'attempted' && stage === 'handoff-issuance') { ownerAppsDiagnostics.lastStage = 'not-attempted'; ownerAppsDiagnostics.lastStatus = 'none'; ownerAppsDiagnostics.category = 'none'; }
+      if (state === 'failed' || state === 'provider-failure') { ownerAppsDiagnostics.lastStage = stage; if (Number.isInteger(status)) ownerAppsDiagnostics.lastStatus = String(status); if (typeof category === 'string') ownerAppsDiagnostics.category = category; }
+      if (state === 'success' && stage === 'google-grant-status') { ownerAppsDiagnostics.lastStage = 'not-attempted'; ownerAppsDiagnostics.lastStatus = 'none'; ownerAppsDiagnostics.category = 'none'; }
       if (stage === 'handoff-issuance') ownerAppsDiagnostics.handoffIssuance = state;
       if (stage === 'handoff-redemption') { ownerAppsDiagnostics.handoffRedemption = state; ownerAppsDiagnostics.session = state === 'success' ? 'active' : 'unavailable'; }
       if (stage === 'google-grant-status') ownerAppsDiagnostics.googleStatus = state === 'success' ? 'loaded' : state === 'failed' ? 'unavailable' : 'not-attempted';
@@ -1094,6 +1094,10 @@
         view.status = detail && !hasPresentation ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
+        // The staging screen intentionally exposes only a bounded transport
+        // receipt.  It never includes a URL, account data, cookie, token, or
+        // server error text, but makes a physical-device failure actionable.
+        view.transportDiagnostic = { stage: ownerAppsDiagnostics.lastStage, status: ownerAppsDiagnostics.lastStatus, category: ownerAppsDiagnostics.category };
         view.status = googleAppFailureLabel(screen.title, error);
       } finally { view.busy = false; render(hud.snapshot()); }
     };
@@ -1147,6 +1151,7 @@
         outlet.append(make('p', 'eyebrow', 'JARVIS APPS'), make('h1', 'detail-title', app.title));
         const collection = make('p', 'copy', state.mediaAppId === 'calendar' ? `${view.dateOffset === 0 ? 'TODAY' : view.dateOffset > 0 ? `${view.dateOffset} DAY${view.dateOffset === 1 ? '' : 'S'} AHEAD` : `${Math.abs(view.dateOffset)} DAY${Math.abs(view.dateOffset) === 1 ? '' : 'S'} AGO`} · ${localCalendarDate(view.dateOffset)}` : app.collection); collection.dataset.googleBrowser = 'true'; outlet.append(collection);
         const status = make('p', 'status', view.status); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); outlet.append(status);
+        if (stagingDiagnostics && view.transportDiagnostic) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING RELAY DIAGNOSTIC · STEP ${view.transportDiagnostic.stage} · HTTP ${view.transportDiagnostic.status} · ${view.transportDiagnostic.category}`));
         if (lastGoogleViewerReceipt) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · ${lastGoogleViewerReceipt.appId} · ${lastGoogleViewerReceipt.detail ? (lastGoogleViewerReceipt.rendered ? 'RENDERED' : 'NOT RENDERED') : 'COLLECTION'} · RECEIVED ${lastGoogleViewerReceipt.present ? lastGoogleViewerReceipt.kind.toUpperCase() : 'NO VIEWER'} · ${lastGoogleViewerReceipt.textChars} TEXT CHARS · ${lastGoogleViewerReceipt.blocks} BLOCKS · ${lastGoogleViewerReceipt.rows} ROWS · ${lastGoogleViewerReceipt.tabs} TABS`));
         if (view.detail && !view.viewer && !(state.mediaAppId === 'gmail' && view.email) && view.viewerStatus) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · RECEIVED ${view.viewerStatus.present ? view.viewerStatus.kind.toUpperCase() : 'NO VIEWER'} · ${view.viewerStatus.textChars} TEXT CHARS · ${view.viewerStatus.blocks} BLOCKS · ${view.viewerStatus.rows} ROWS · ${view.viewerStatus.tabs} TABS`));
         const controls = make('div', 'hud-youtube-nav', ''); controls.setAttribute('aria-label', `${app.title} browser controls`);

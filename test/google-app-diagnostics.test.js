@@ -10,4 +10,5 @@ test('glasses Google App labels distinguish empty calendars, provider reconnects
   assert.equal(hud.googleAppOutcomeLabel('CALENDAR', { status: 'temporary_error' }), 'CALENDAR TEMPORARILY UNAVAILABLE · RETRY');
   assert.equal(hud.googleAppFailureLabel('CALENDAR', { status: 401 }), 'CALENDAR PHONE APPROVAL EXPIRED OR REVOKED · APPROVE AGAIN ON PHONE');
   assert.equal(hud.googleAppFailureLabel('CALENDAR', { category: 'network-unreachable' }), 'CALENDAR NETWORK UNAVAILABLE · CHECK CONNECTION THEN RETRY');
+  assert.equal(hud.googleAppFailureLabel('CALENDAR', { category: 'network-or-cors' }), 'CALENDAR AUTHORIZATION RELAY COULD NOT BE REACHED · CHECK STAGING DIAGNOSTICS');
 });
