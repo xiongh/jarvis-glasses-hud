@@ -5,6 +5,7 @@
 .chat-message { margin: 0; padding: 7px; border-bottom: 1px solid #244; font-size: 11px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-message.user { color: #baf7d1; }.chat-message.assistant { color: #eafff1; }
 .hud-screen.youtube-mode { justify-content: flex-start; overflow-y: auto; overscroll-behavior: contain; gap: 7px; padding: 5px 0; }
+.hud-screen.google-app-mode { justify-content: flex-start; overflow-y: auto; overscroll-behavior: contain; gap: 7px; padding: 5px 0; }
 .hud-screen.youtube-mode .detail-title { font-size: 23px; }
 .hud-youtube-status { margin: 2px 0; padding: 7px 9px; font-size: 12px; line-height: 1.25; }
 .hud-youtube-server, .hud-youtube-help { font-size: 12px; line-height: 1.3; }

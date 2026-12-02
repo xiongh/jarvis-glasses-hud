@@ -73,6 +73,20 @@ test('cloud-direct Google completion renders without legacy job polling', async 
   assert.equal(calls.some((call) => /\/v1\/hud\/commands\//.test(call.url)), false);
 });
 
+test('native app screens can retain only the bounded structured presentation returned by the device relay', async () => {
+  const now = 3_000_000;
+  const client = createGoogleConnectorClient({ workerOrigin: 'https://relay.example.workers.dev', enabled: true, now: () => now,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/v1/hud/renew')) return response(200, { deviceId: `hud_${'a'.repeat(32)}`, accessToken: 'b'.repeat(64), renewalToken: 'c'.repeat(64), expiresAt: now + 900_000, deviceExpiresAt: now + 30 * 86400000, apps: ['google-docs'] });
+      if (String(url).endsWith('/v1/hud/commands')) return response(200, { status: 'complete', result: { content: 'Overview\nBounded paragraph', status: 'completed', viewer: { kind: 'document', title: 'Overview', text: 'Bounded paragraph', blocks: [{ kind: 'paragraph', text: 'Bounded paragraph' }] }, viewerStatus: { present: true, kind: 'document', textChars: 17, blocks: 1, rows: 0, tabs: 0 }, context: { providerId: 'must not be accepted by the client' } } });
+      throw new Error('Unexpected relay route.');
+    }, storage: { read: async () => ({ workerOrigin: 'https://relay.example.workers.dev', deviceId: `hud_${'a'.repeat(32)}`, renewalToken: 'a'.repeat(64), deviceExpiresAt: now + 30 * 86400000 }), write: async () => {}, remove: async () => {} } });
+  await client.restore();
+  const result = await client.runCommand('Read document 1', { structured: true });
+  assert.equal(result.viewer.kind, 'document'); assert.equal(result.viewer.blocks[0].text, 'Bounded paragraph'); assert.equal(result.viewerStatus.blocks, 1);
+  assert.equal(Object.hasOwn(result, 'context'), false, 'encrypted selection context must never be exposed to HUD callers');
+});
+
 test('connectivity test is sent through the existing device-scoped command channel', async () => {
   const now = 3_000_000; const calls = [];
   const client = createGoogleConnectorClient({ workerOrigin: 'https://relay.example.workers.dev', enabled: true, now: () => now,

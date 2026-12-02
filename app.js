@@ -663,6 +663,19 @@
     if (hud.snapshot().screen !== 'google-app') return false;
     if (key === 'Escape' || key === 'Backspace') { event.preventDefault(); hud.back(); return true; }
     if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return key !== 'Escape';
+    const reader = document.activeElement?.closest?.('.google-viewer, .google-email-reader, .google-sheet-grid, .google-document-page, .google-native-detail');
+    if (reader && ['ArrowUp', 'ArrowDown'].includes(key)) {
+      // Sheets owns its horizontal/vertical grid inside the outer viewer. On
+      // embedded glasses browsers, scroll the element that actually overflows
+      // rather than a visible-but-static wrapper.
+      const nested = reader.querySelector?.('.google-sheet-grid, .google-document-page');
+      const target = nested && nested.scrollHeight > nested.clientHeight ? nested : reader;
+      const delta = (key === 'ArrowUp' ? -1 : 1) * Math.max(96, target.clientHeight * .72);
+      event.preventDefault();
+      if (typeof target.scrollBy === 'function') target.scrollBy({ top: delta, behavior: 'auto' });
+      else target.scrollTop += delta;
+      return true;
+    }
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) {
       event.preventDefault();
       const controls = [...outlet.querySelectorAll('[data-app-focus]:not(:disabled)')];
@@ -1042,14 +1055,13 @@
       const retainedCalendar = detail ? view.calendar : null;
       view.busy = true; view.result = ''; view.calendar = retainedCalendar; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
       try {
-        if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return; }
-        // The glasses do not create a pairing code. A fresh, associated
-        // glasses session exchanges an opaque handoff for a HttpOnly,
-        // read-only relay session. The relay validates the parent phone
-        // session on every read, so logout and expiry fail closed.
-        if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
-        const result = await deviceApps.readCommand(message);
-        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus); view.detail = detail;
+        // Dedicated app browsing must use the exact same device-scoped,
+        // owner-bound relay as AI Chat. It preserves the encrypted selection
+        // context between list and detail reads without exposing a phone
+        // session, OAuth token, or provider resource identifier to glasses.
+        if (!googleConnectors?.paired()) { view.status = `${screen.title} NEEDS PHONE APPROVAL · OPEN GOOGLE APPS`; return; }
+        const result = await googleConnectors.runCommand(message, { structured: true });
+        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = detail;
         if (appId === 'calendar' && detail && view.calendar) {
           const selected = view.calendar.events.find((event) => String(message).match(new RegExp(`\\b${event.number}\\b`)));
           if (selected && !selected.allDay) {
@@ -1067,6 +1079,7 @@
     const loadGoogleBrowser = (appId) => { const view = googleAppViews[appId]; if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), false); };
     const render = (state) => {
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube');
+      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app');
       outlet.replaceChildren();
       const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
       if (state.screen === 'welcome') {
@@ -1162,13 +1175,13 @@
             outlet.append(browser);
           } else if (!(state.mediaAppId === 'calendar' && view.calendar && !view.detail)) {
             if (view.detail && view.viewer) {
-              const viewer = make('article', `google-viewer google-viewer-${view.viewer.kind}`, ''); viewer.setAttribute('aria-label', `Read-only ${view.viewer.kind} viewer`); viewer.append(make('h2', 'google-viewer-title', view.viewer.title));
+              const viewer = make('article', `google-viewer google-viewer-${view.viewer.kind}`, ''); viewer.setAttribute('aria-label', `Read-only ${view.viewer.kind} viewer`); viewer.tabIndex = 0; viewer.dataset.appFocus = 'true'; viewer.append(make('h2', 'google-viewer-title', view.viewer.title));
               if (view.viewer.kind === 'sheet' || view.viewer.kind === 'table') { const grid = view.viewer.sheet?.rows?.length ? view.viewer.sheet.rows : googleSheetGrid(view.viewer.text), sheet = make('section', 'google-sheet-grid', ''); const width = Math.max(1, ...grid.map((row) => row.length)); const letters = Array.from({ length: width }, (_, index) => String.fromCharCode(65 + index)); const header = make('div', 'google-sheet-row google-sheet-header', ''); header.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(header); grid.forEach((row, rowIndex) => { const line = make('div', 'google-sheet-row', ''); line.append(make('span', 'google-sheet-number', String((view.viewer.sheet?.startRow || 1) + rowIndex)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); }); if (view.viewer.sheet?.tabs?.length) { const tabs = make('p', 'google-sheet-tabs', view.viewer.sheet.tabs.join('  •  ')); viewer.append(tabs); } viewer.append(sheet); }
               else if (view.viewer.kind === 'document' && view.viewer.blocks?.length) view.viewer.blocks.forEach((block) => { if (block.kind === 'table') { const table = make('section', 'google-viewer-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-viewer-table-row', row.join('  |  ')))); viewer.append(table); } else viewer.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-viewer-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
               else String(view.viewer.text).split(/\n{1,2}/).filter(Boolean).forEach((line) => viewer.append(make('p', 'google-viewer-line', line)));
               outlet.append(viewer);
             } else if (view.detail && state.mediaAppId === 'gmail' && view.email) {
-              const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message');
+              const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message'); email.tabIndex = 0; email.dataset.appFocus = 'true';
               email.append(make('h2', 'google-email-subject', view.email.subject || '(no subject)'), make('p', 'google-email-meta', `FROM: ${view.email.from || 'unknown sender'}`), ...(view.email.to ? [make('p', 'google-email-meta', `TO: ${view.email.to}`)] : []), ...(view.email.date ? [make('p', 'google-email-meta', view.email.date)] : []));
               String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email);
             } else if (view.detail) {
