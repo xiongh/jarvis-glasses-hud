@@ -886,15 +886,15 @@
     let googlePairCheckBusy = false;
     let deviceAppsReady = false;
     const GOOGLE_APP_SCREENS = Object.freeze({
-      gmail: { grant: 'gmail', title: 'GMAIL', collection: 'INBOX', initial: 'SHOW MY LATEST EMAILS', itemLabel: 'EMAIL', select: (n) => `READ EMAIL ${n}` },
+      gmail: { grant: 'gmail', title: 'GMAIL', collection: 'INBOX', initial: 'SHOW MY LATEST 10 EMAILS', itemLabel: 'EMAIL', select: (n) => `READ EMAIL ${n}` },
       calendar: { grant: 'google-calendar', title: 'CALENDAR', collection: 'TODAY', initial: "WHAT'S ON MY CALENDAR TODAY?", itemLabel: 'EVENT', select: (n) => `SHOW CALENDAR EVENT ${n}` },
-      contacts: { grant: 'google-contacts', title: 'CONTACTS', collection: 'CONTACTS', initial: 'SHOW RECENT CONTACTS', itemLabel: 'CONTACT', select: (n) => `SHOW CONTACT ${n}` },
-      drive: { grant: 'google-drive', title: 'DRIVE', collection: 'FILES', initial: 'FIND MY RECENT DRIVE FILES', itemLabel: 'FILE', select: (n) => `OPEN FILE ${n}` },
+      contacts: { grant: 'google-contacts', title: 'CONTACTS', collection: 'CONTACTS', initial: 'SHOW MY CONTACTS', itemLabel: 'CONTACT', select: (n) => `SHOW CONTACT ${n}` },
+      drive: { grant: 'google-drive', title: 'DRIVE', collection: 'FILES', initial: 'SHOW MY DRIVE FILES', itemLabel: 'FILE', select: (n) => `OPEN FILE ${n}` },
       documents: { grant: 'google-docs', title: 'DOCS', collection: 'DOCUMENTS', initial: 'SHOW MY GOOGLE DOCS', itemLabel: 'DOCUMENT', select: (n) => `READ DOCUMENT ${n}` },
       sheets: { grant: 'google-sheets', title: 'SHEETS', collection: 'SPREADSHEETS', initial: 'SHOW MY GOOGLE SHEETS', itemLabel: 'SHEET', select: (n) => `READ SHEET ${n}` },
       tasks: { grant: 'google-tasks', title: 'TASKS', collection: 'TASKS', initial: 'SHOW MY UNFINISHED TASKS', itemLabel: 'TASK', select: (n) => `SHOW TASK ${n}` },
     });
-    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, initialized: false, detail: false, dateOffset: 0 }]));
+    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
     const clearYoutubeProgress = () => { if (youtubeProgressTimer) clearInterval(youtubeProgressTimer); youtubeProgressTimer = null; };
@@ -1037,7 +1037,7 @@
         // session on every read, so logout and expiry fail closed.
         if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
         const result = await deviceApps.readCommand(message);
-        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.detail = detail;
+        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.detail = detail;
         if (appId === 'calendar' && detail && view.calendar) {
           const selected = view.calendar.events.find((event) => String(message).match(new RegExp(`\\b${event.number}\\b`)));
           if (selected && !selected.allDay) {
@@ -1107,7 +1107,12 @@
           addControl('TODAY', () => { view.dateOffset = 0; loadGoogleBrowser(state.mediaAppId); });
           addControl('NEXT DAY', () => { view.dateOffset += 1; loadGoogleBrowser(state.mediaAppId); });
         }
-        if (view.detail) addControl(`BACK TO ${app.collection}`, () => { view.detail = false; loadGoogleBrowser(state.mediaAppId); });
+        if (view.detail) {
+          const scrollDetail = (direction) => { const reader = outlet.querySelector('.google-email-reader, .google-document-page, .google-sheet-grid, .google-native-detail'); reader?.scrollBy?.({ top: direction * Math.max(120, reader.clientHeight * .75), behavior: 'auto' }); };
+          addControl('SCROLL UP', () => scrollDetail(-1));
+          addControl('SCROLL DOWN', () => scrollDetail(1));
+          addControl(`BACK TO ${app.collection}`, () => { view.detail = false; loadGoogleBrowser(state.mediaAppId); });
+        }
         addControl('REFRESH', () => { if (view.detail) { view.detail = false; } loadGoogleBrowser(state.mediaAppId); });
         addControl('BACK TO MEDIA', () => hud.back());
         outlet.append(controls);
@@ -1142,8 +1147,14 @@
             });
             outlet.append(browser);
           } else if (!(state.mediaAppId === 'calendar' && view.calendar && !view.detail)) {
-            if (view.detail && state.mediaAppId === 'sheets') {
+            if (view.detail && state.mediaAppId === 'gmail' && view.email) {
+              const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message');
+              email.append(make('h2', 'google-email-subject', view.email.subject || '(no subject)'), make('p', 'google-email-meta', `FROM: ${view.email.from || 'unknown sender'}`), ...(view.email.to ? [make('p', 'google-email-meta', `TO: ${view.email.to}`)] : []), ...(view.email.date ? [make('p', 'google-email-meta', view.email.date)] : []));
+              String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email);
+            } else if (view.detail && state.mediaAppId === 'sheets') {
               const grid = googleSheetGrid(view.result), sheet = make('section', 'google-sheet-grid', ''); sheet.setAttribute('aria-label', 'Read-only spreadsheet grid');
+              const width = Math.max(1, ...grid.map((row) => row.length)), letters = Array.from({ length: width }, (_, index) => String.fromCharCode(65 + index));
+              const columnHeader = make('div', 'google-sheet-row google-sheet-header', ''); columnHeader.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(columnHeader);
               grid.forEach((row, rowIndex) => { const line = make('div', `google-sheet-row${rowIndex === 0 ? ' google-sheet-header' : ''}`, ''); line.append(make('span', 'google-sheet-number', String(rowIndex + 1)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); });
               outlet.append(sheet);
             } else if (view.detail && state.mediaAppId === 'documents') {
