@@ -56,7 +56,7 @@ async function main() {
         await page.getByRole('button', { name: /TASK · Review proposal/ }).click();
         await page.locator('.google-viewer-task').waitFor();
         assert.equal(await page.getByText('Review all changes').count(), 1, 'Calendar task selection renders its typed task detail in the active Calendar view');
-        await page.getByRole('button', { name: 'BACK TO CALENDAR' }).click();
+        await page.getByRole('button', { name: 'BACK TO TODAY' }).click();
         await page.getByRole('button', { name: /Event 1: Planning/ }).waitFor();
         await page.getByRole('button', { name: 'PREVIOUS DAY' }).focus();
         await page.keyboard.press('ArrowRight');
