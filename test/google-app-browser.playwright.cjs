@@ -32,18 +32,22 @@ async function main() {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || chromium.executablePath() });
   try {
     const page = await browser.newPage({ viewport: { width: 600, height: 600 } });
-    const relayRequests = [];
+    const relayRequests = []; let delayNextRenewal = false;
     await page.route(`${relayOrigin}/**`, async (route) => {
       const request = route.request(), path = new URL(request.url()).pathname; relayRequests.push(path);
       const headers = { 'access-control-allow-origin': 'http://127.0.0.1:' + server.address().port, 'content-type': 'application/json' };
-      if (path === '/v1/hud/renew') return route.fulfill({ headers, body: JSON.stringify({ deviceId: `hud_${'a'.repeat(32)}`, accessToken: 'b'.repeat(64), renewalToken: 'c'.repeat(64), expiresAt: Date.now() + 600000, deviceExpiresAt: Date.now() + 86400000, apps: ['gmail','google-calendar','google-contacts','google-drive','google-docs','google-sheets','google-tasks'] }) });
+      if (path === '/v1/hud/renew') { if (delayNextRenewal) { delayNextRenewal = false; await new Promise((resolve) => setTimeout(resolve, 450)); } return route.fulfill({ headers, body: JSON.stringify({ deviceId: `hud_${'a'.repeat(32)}`, accessToken: 'b'.repeat(64), renewalToken: 'c'.repeat(64), expiresAt: Date.now() + 600000, deviceExpiresAt: Date.now() + 86400000, apps: ['gmail','google-calendar','google-contacts','google-drive','google-docs','google-sheets','google-tasks'] }) }); }
       if (path === '/v1/hud/commands') { const message = JSON.parse(request.postData() || '{}').message || ''; const calendar = /CALENDAR/.test(message) && !/SHOW CALENDAR EVENT/.test(message) ? { date: new Date().toISOString().slice(0, 10), timeZone: 'UTC', events: [{ number: 1, summary: 'Planning', start: `${new Date().toISOString().slice(0, 10)}T10:00:00Z`, end: `${new Date().toISOString().slice(0, 10)}T11:00:00Z`, allDay: false }, { number: 2, summary: 'All day review', start: new Date().toISOString().slice(0, 10), end: new Date().toISOString().slice(0, 10), allDay: true }], tasks: [{ number: 1, title: 'Review proposal', due: '' }] } : undefined; const viewer = viewerFor(message), email = emailFor(message); const viewerStatus = viewer ? { present: true, kind: viewer.kind, textChars: viewer.text.length, blocks: viewer.blocks?.length || 0, rows: viewer.sheet?.rows?.length || 0, tabs: viewer.sheet?.tabs?.length || 0 } : email ? { present: true, kind: 'email', textChars: email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }; return route.fulfill({ headers, body: JSON.stringify({ status: 'complete', result: { content: resultFor(message), status: 'completed', ...(calendar ? { calendar } : {}), ...(viewer ? { viewer } : {}), ...(email ? { email } : {}), viewerStatus } }) }); }
       return route.fulfill({ status: 404, headers, body: JSON.stringify({ error: 'unexpected test relay route' }) });
     });
     const errors = []; page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'networkidle' });
     await page.evaluate(async ({ workerOrigin }) => new Promise((resolve, reject) => { const open = indexedDB.open('jarvis-google-device-session', 1); open.onupgradeneeded = () => open.result.createObjectStore('sessions', { keyPath: 'workerOrigin' }); open.onerror = () => reject(open.error); open.onsuccess = () => { const tx = open.result.transaction('sessions', 'readwrite'); tx.objectStore('sessions').put({ workerOrigin, deviceId: `hud_${'a'.repeat(32)}`, renewalToken: 'a'.repeat(64), deviceExpiresAt: Date.now() + 86400000 }); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }; }), { workerOrigin: relayOrigin });
-    await page.reload({ waitUntil: 'networkidle' });
+    // A physical Display can open Media while IndexedDB restoration is still
+    // renewing. The app must await that existing capability, not request a
+    // new phone approval.
+    delayNextRenewal = true;
+    await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'OPEN JARVIS MENU' }).click();
     await page.getByRole('button', { name: /^MEDIA/ }).click();
     const apps = [
@@ -54,6 +58,7 @@ async function main() {
       await page.locator(`button[data-media-app="${appId}"]`).click();
       const itemButton = name === 'CALENDAR' ? page.getByRole('button', { name: /Event 1: Planning/ }) : page.getByRole('button', { name: new RegExp(`^${item} 1:`) });
       await itemButton.waitFor();
+      assert.equal(await page.getByText('NEEDS PHONE APPROVAL').count(), 0, `${name} restores a valid saved phone approval before rendering the app`);
       assert.equal(await page.locator(`input[aria-label="${name} request"]`).count(), 0, `${name} must not render the old request field`);
       assert.equal(await page.getByText('ASK JARVIS').count(), 0, `${name} must not render AI chat`);
       if (name === 'CALENDAR') {

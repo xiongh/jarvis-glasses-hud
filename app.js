@@ -1064,6 +1064,12 @@
         // owner-bound relay as AI Chat. It preserves the encrypted selection
         // context between list and detail reads without exposing a phone
         // session, OAuth token, or provider resource identifier to glasses.
+        // A display Web App can resume before IndexedDB capability recovery
+        // finishes.  Restore/rotate an already phone-approved capability here
+        // before treating it as absent.  This is fail-closed: restore can only
+        // use the saved, one-time renewal token; it never creates a pairing,
+        // owner session, or Google authorization.
+        if (!googleConnectors?.paired()) await googleAppsActions.restore();
         if (!googleConnectors?.paired()) { view.status = `${screen.title} NEEDS PHONE APPROVAL · OPEN GOOGLE APPS`; return; }
         const result = await googleConnectors.runCommand(message, { structured: true });
         view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = detail;
