@@ -73,7 +73,10 @@ async function verifyDeploymentOnce({ baseUrl, expectedBuildId, fetchImpl, timeo
     const response = await fetchImpl(urlFor(file), { cache: 'no-store', redirect: 'error', signal, timeoutMs });
     if (!response.ok) throw new DeploymentVerificationError(`Release file ${file} returned HTTP ${response.status}.`, { retryable: retryableStatus(response.status) });
     const actual = sha256(Buffer.from(await response.arrayBuffer()));
-    if (actual !== manifest.files[file]) throw new DeploymentVerificationError(`Published SHA-256 mismatch for ${file}.`);
+    // Cloudflare may publish the health document and manifest before every
+    // edge has the corresponding asset. Treat that narrow post-deploy state
+    // as retryable, but still fail closed if the bounded retry window ends.
+    if (actual !== manifest.files[file]) throw new DeploymentVerificationError(`Published SHA-256 mismatch for ${file}.`, { retryable: true });
   }
   return { buildId: manifest.buildId, manifestSha256: health.manifestSha256 };
 }

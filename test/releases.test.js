@@ -107,7 +107,19 @@ test('resilient deployment fetch falls back to HTTPS curl only after native fetc
   assert.equal(curlCalls, 1);
 });
 
-test('deployment verification fails closed on a published asset hash mismatch without retrying', async () => {
+test('deployment verification retries a transient published asset hash mismatch', async () => {
+  const buildId = 'e'.repeat(40); let reads = 0; const waits = [];
+  const assets = Object.fromEntries(HASHED_FILES.map((file) => [file, Buffer.from(`asset:${file}`)]));
+  const manifest = { schema: 1, app: 'JARVIS HUD', buildId, files: Object.fromEntries(HASHED_FILES.map((file) => [file, require('node:crypto').createHash('sha256').update(assets[file]).digest('hex')])) };
+  const manifestText = `${JSON.stringify(manifest)}\n`;
+  const health = { schema: 1, status: 'ok', app: 'JARVIS HUD', buildId, manifestSha256: require('node:crypto').createHash('sha256').update(manifestText).digest('hex') };
+  const verified = await verifyDeployment({ baseUrl: 'https://staging.example/', expectedBuildId: buildId, attempts: 2, initialDelayMs: 2, maxDelayMs: 2, wait: async (delay) => { waits.push(delay); }, fetchImpl: async (url) => {
+    const file = new URL(url).pathname.slice(1); if (file === 'health.json') return new Response(JSON.stringify(health)); if (file === 'release-manifest.json') return new Response(manifestText); return new Response(reads++ === 0 ? 'stale bytes' : assets[file]);
+  } });
+  assert.equal(verified.buildId, buildId); assert.deepEqual(waits, [2]);
+});
+
+test('deployment verification fails closed when a published asset hash mismatch persists', async () => {
   const buildId = 'f'.repeat(40); let retries = 0;
   const manifest = { schema: 1, app: 'JARVIS HUD', buildId, files: Object.fromEntries(HASHED_FILES.map((file) => [file, 'a'.repeat(64)])) };
   const manifestText = `${JSON.stringify(manifest)}\n`;
@@ -118,8 +130,8 @@ test('deployment verification fails closed on a published asset hash mismatch wi
     if (file === 'release-manifest.json') return new Response(manifestText);
     return new Response('wrong bytes');
   };
-  await assert.rejects(() => verifyDeployment({ baseUrl: 'https://staging.example/', expectedBuildId: buildId, fetchImpl, attempts: 3, wait: async () => { throw new Error('should not wait'); }, onRetry: () => { retries += 1; } }), /SHA-256 mismatch/);
-  assert.equal(retries, 0);
+  await assert.rejects(() => verifyDeployment({ baseUrl: 'https://staging.example/', expectedBuildId: buildId, fetchImpl, attempts: 3, wait: async () => {}, onRetry: () => { retries += 1; } }), /SHA-256 mismatch/);
+  assert.equal(retries, 2);
 });
 
 test('public publication audit rejects credential patterns and passes the intended public routes', (t) => {
