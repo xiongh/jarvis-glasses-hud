@@ -168,7 +168,7 @@
     return viewer;
   }
   function safeViewerStatus(value) {
-    if (!value || typeof value !== 'object' || typeof value.present !== 'boolean' || !['none', 'calendar-event', 'task', 'document', 'sheet', 'pdf', 'text', 'table'].includes(value.kind)) return null;
+    if (!value || typeof value !== 'object' || typeof value.present !== 'boolean' || !['none', 'email', 'calendar-event', 'task', 'document', 'sheet', 'pdf', 'text', 'table'].includes(value.kind)) return null;
     const count = (key, max) => Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= max ? value[key] : 0;
     return { present: value.present, kind: value.kind, textChars: count('textChars', 6000), blocks: count('blocks', 60), rows: count('rows', 40), tabs: count('tabs', 20) };
   }
@@ -1057,8 +1057,8 @@
             if (range && !view.result.includes(range)) view.result = `${range}\n${view.result}`;
           }
         }
-        const needsViewer = detail && appId !== 'gmail';
-        view.status = needsViewer && !view.viewer ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
+        const hasPresentation = Boolean(view.viewer || (appId === 'gmail' && view.email));
+        view.status = detail && !hasPresentation ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
         view.status = googleAppFailureLabel(screen.title, error);
@@ -1113,7 +1113,7 @@
         outlet.append(make('p', 'eyebrow', 'JARVIS APPS'), make('h1', 'detail-title', app.title));
         const collection = make('p', 'copy', state.mediaAppId === 'calendar' ? `${view.dateOffset === 0 ? 'TODAY' : view.dateOffset > 0 ? `${view.dateOffset} DAY${view.dateOffset === 1 ? '' : 'S'} AHEAD` : `${Math.abs(view.dateOffset)} DAY${Math.abs(view.dateOffset) === 1 ? '' : 'S'} AGO`} · ${localCalendarDate(view.dateOffset)}` : app.collection); collection.dataset.googleBrowser = 'true'; outlet.append(collection);
         const status = make('p', 'status', view.status); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); outlet.append(status);
-        if (view.detail && !view.viewer && view.viewerStatus) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · RECEIVED ${view.viewerStatus.present ? view.viewerStatus.kind.toUpperCase() : 'NO VIEWER'} · ${view.viewerStatus.textChars} TEXT CHARS · ${view.viewerStatus.blocks} BLOCKS · ${view.viewerStatus.rows} ROWS · ${view.viewerStatus.tabs} TABS`));
+        if (view.detail && !view.viewer && !(state.mediaAppId === 'gmail' && view.email) && view.viewerStatus) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · RECEIVED ${view.viewerStatus.present ? view.viewerStatus.kind.toUpperCase() : 'NO VIEWER'} · ${view.viewerStatus.textChars} TEXT CHARS · ${view.viewerStatus.blocks} BLOCKS · ${view.viewerStatus.rows} ROWS · ${view.viewerStatus.tabs} TABS`));
         const controls = make('div', 'hud-youtube-nav', ''); controls.setAttribute('aria-label', `${app.title} browser controls`);
         const addControl = (label, action) => { const button = make('button', 'action hud-youtube-tab', label); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', action); controls.append(button); return button; };
         if (state.mediaAppId === 'calendar') {
@@ -1171,15 +1171,8 @@
               const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message');
               email.append(make('h2', 'google-email-subject', view.email.subject || '(no subject)'), make('p', 'google-email-meta', `FROM: ${view.email.from || 'unknown sender'}`), ...(view.email.to ? [make('p', 'google-email-meta', `TO: ${view.email.to}`)] : []), ...(view.email.date ? [make('p', 'google-email-meta', view.email.date)] : []));
               String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email);
-            } else if (view.detail && state.mediaAppId === 'sheets') {
-              const grid = googleSheetGrid(view.result), sheet = make('section', 'google-sheet-grid', ''); sheet.setAttribute('aria-label', 'Read-only spreadsheet grid');
-              const width = Math.max(1, ...grid.map((row) => row.length)), letters = Array.from({ length: width }, (_, index) => String.fromCharCode(65 + index));
-              const columnHeader = make('div', 'google-sheet-row google-sheet-header', ''); columnHeader.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(columnHeader);
-              grid.forEach((row, rowIndex) => { const line = make('div', `google-sheet-row${rowIndex === 0 ? ' google-sheet-header' : ''}`, ''); line.append(make('span', 'google-sheet-number', String(rowIndex + 1)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); });
-              outlet.append(sheet);
-            } else if (view.detail && state.mediaAppId === 'documents') {
-              const documentView = make('article', 'google-document-page', ''); documentView.setAttribute('aria-label', 'Read-only Google document');
-              googleDocumentBlocks(view.result).forEach((block) => documentView.append(make(block.heading ? 'h2' : 'p', block.heading ? 'google-document-heading' : 'google-document-paragraph', block.text))); outlet.append(documentView);
+            } else if (view.detail) {
+              const missing = make('p', 'google-render-error', 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);
             } else {
               const result = make('pre', view.detail ? `google-native-detail google-native-${state.mediaAppId}-detail` : 'copy google-native-empty', view.result); result.setAttribute('aria-label', `${app.title} read-only result`); outlet.append(result);
             }
