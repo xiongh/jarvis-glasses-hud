@@ -920,6 +920,11 @@
       tasks: { grant: 'google-tasks', title: 'TASKS', collection: 'TASKS', initial: 'SHOW MY UNFINISHED TASKS', itemLabel: 'TASK', select: (n) => `SHOW TASK ${n}` },
     });
     const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, viewerStatus: null, initialized: false, detail: false, dateOffset: 0 }]));
+    // Staging-only, content-free receipt retained in memory for the current
+    // associated device. It is intentionally reachable from every Google app
+    // screen so a failed viewer does not hide the evidence needed to diagnose
+    // its transport or renderer without exposing provider data or identifiers.
+    let lastGoogleViewerReceipt = null;
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
     const clearYoutubeProgress = () => { if (youtubeProgressTimer) clearInterval(youtubeProgressTimer); youtubeProgressTimer = null; };
@@ -1070,6 +1075,7 @@
           }
         }
         const hasPresentation = Boolean(view.viewer || (appId === 'gmail' && view.email));
+        lastGoogleViewerReceipt = { appId: screen.title, detail: Boolean(detail), rendered: !detail || hasPresentation, ...view.viewerStatus };
         view.status = detail && !hasPresentation ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
         if (error?.status === 401) deviceAppsReady = false;
@@ -1126,6 +1132,7 @@
         outlet.append(make('p', 'eyebrow', 'JARVIS APPS'), make('h1', 'detail-title', app.title));
         const collection = make('p', 'copy', state.mediaAppId === 'calendar' ? `${view.dateOffset === 0 ? 'TODAY' : view.dateOffset > 0 ? `${view.dateOffset} DAY${view.dateOffset === 1 ? '' : 'S'} AHEAD` : `${Math.abs(view.dateOffset)} DAY${Math.abs(view.dateOffset) === 1 ? '' : 'S'} AGO`} · ${localCalendarDate(view.dateOffset)}` : app.collection); collection.dataset.googleBrowser = 'true'; outlet.append(collection);
         const status = make('p', 'status', view.status); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); outlet.append(status);
+        if (lastGoogleViewerReceipt) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · ${lastGoogleViewerReceipt.appId} · ${lastGoogleViewerReceipt.detail ? (lastGoogleViewerReceipt.rendered ? 'RENDERED' : 'NOT RENDERED') : 'COLLECTION'} · RECEIVED ${lastGoogleViewerReceipt.present ? lastGoogleViewerReceipt.kind.toUpperCase() : 'NO VIEWER'} · ${lastGoogleViewerReceipt.textChars} TEXT CHARS · ${lastGoogleViewerReceipt.blocks} BLOCKS · ${lastGoogleViewerReceipt.rows} ROWS · ${lastGoogleViewerReceipt.tabs} TABS`));
         if (view.detail && !view.viewer && !(state.mediaAppId === 'gmail' && view.email) && view.viewerStatus) outlet.append(make('p', 'google-viewer-diagnostic', `STAGING VIEWER DIAGNOSTIC · RECEIVED ${view.viewerStatus.present ? view.viewerStatus.kind.toUpperCase() : 'NO VIEWER'} · ${view.viewerStatus.textChars} TEXT CHARS · ${view.viewerStatus.blocks} BLOCKS · ${view.viewerStatus.rows} ROWS · ${view.viewerStatus.tabs} TABS`));
         const controls = make('div', 'hud-youtube-nav', ''); controls.setAttribute('aria-label', `${app.title} browser controls`);
         const addControl = (label, action) => { const button = make('button', 'action hud-youtube-tab', label); button.type = 'button'; button.dataset.appFocus = 'true'; button.disabled = view.busy; button.addEventListener('click', action); controls.append(button); return button; };
