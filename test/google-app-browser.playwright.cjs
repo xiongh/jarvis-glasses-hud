@@ -65,7 +65,7 @@ async function main() {
         await page.locator('.calendar-timeline').waitFor();
         assert.equal(await page.getByText('ALL DAY & TASKS').count(), 1, 'Calendar renders the native-style all-day/task rail');
         assert.equal(await page.getByRole('button', { name: /Event 1: Planning/ }).count(), 1, 'Calendar renders a selectable positioned event');
-        assert.equal(await page.getByText('12 AM').count(), 1, 'Calendar begins its visible day labels at midnight in 12-hour time');
+        assert.equal(await page.locator('.calendar-hour').filter({ hasText: '12 AM' }).count(), 1, 'Calendar begins its visible day labels at midnight in 12-hour time');
         assert.equal(await page.getByText('10:00 AM – 11:00 AM').count(), 1, 'Calendar displays event ranges in 12-hour time');
         await page.getByRole('button', { name: /TASK · Review proposal/ }).click();
         const taskReader = page.locator('.google-viewer-task'); await taskReader.waitFor();
