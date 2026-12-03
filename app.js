@@ -682,8 +682,11 @@
       // Sheets owns its horizontal/vertical grid inside the outer viewer. On
       // embedded glasses browsers, scroll the element that actually overflows
       // rather than a visible-but-static wrapper.
+      // A sheet is the scroll viewport itself.  Some Display runtimes report
+      // its first layout height late; selecting it unconditionally avoids
+      // scrolling the outer article while the visible grid stays still.
       const nested = reader.querySelector?.('.google-sheet-grid, .google-document-page');
-      const target = nested && nested.scrollHeight > nested.clientHeight ? nested : reader;
+      const target = nested || reader;
       const direction = key === 'ArrowUp' ? -1 : 1;
       const atEdge = direction < 0 ? target.scrollTop <= 0 : target.scrollTop + target.clientHeight >= target.scrollHeight - 1;
       event.preventDefault();
