@@ -177,7 +177,22 @@
     if (!value || typeof value !== 'object' || typeof value.subject !== 'string' || typeof value.from !== 'string' || typeof value.to !== 'string' || typeof value.date !== 'string' || typeof value.body !== 'string') return null;
     const email = { subject: value.subject.slice(0, 180), from: value.from.slice(0, 180), to: value.to.slice(0, 360), date: value.date.slice(0, 180), body: value.body.slice(0, 6000) };
     if (Array.isArray(value.blocks)) email.blocks = value.blocks.filter((block) => block && ['heading', 'paragraph', 'list', 'table', 'image'].includes(block.kind) && typeof block.text === 'string').slice(0, 60).map((block) => ({ kind: block.kind, text: block.text.slice(0, 1000) }));
+    if (typeof value.html === 'string') email.html = value.html.slice(0, 60000);
     return email;
+  }
+  function renderSafeEmailHtml(value) {
+    const template = document.createElement('template'); template.innerHTML = String(value || '');
+    const allowed = new Set(['DIV','SPAN','P','BR','H1','H2','H3','H4','H5','H6','STRONG','B','EM','I','U','UL','OL','LI','TABLE','THEAD','TBODY','TR','TD','TH','A','BLOCKQUOTE']);
+    for (const node of [...template.content.querySelectorAll('*')]) {
+      if (!allowed.has(node.tagName)) { node.replaceWith(...node.childNodes); continue; }
+      for (const attribute of [...node.attributes]) {
+        if (attribute.name !== 'style' && attribute.name !== 'class') node.removeAttribute(attribute.name);
+        if (attribute.name === 'class' && attribute.value !== 'jarvis-email-image') node.removeAttribute('class');
+        if (attribute.name === 'style' && (/url\s*\(|expression\s*\(|@import|position\s*:/i.test(attribute.value) || attribute.value.length > 800)) node.removeAttribute('style');
+      }
+      if (node.tagName === 'A') { node.removeAttribute('href'); node.setAttribute('role', 'text'); }
+    }
+    return template.content;
   }
   function safeViewerStatus(value) {
     if (!value || typeof value !== 'object' || typeof value.present !== 'boolean' || !['none', 'email', 'calendar-event', 'task', 'document', 'sheet', 'pdf', 'text', 'table'].includes(value.kind)) return null;
@@ -696,6 +711,10 @@
       const direction = key === 'ArrowUp' ? -1 : 1;
       const atEdge = direction < 0 ? target.scrollTop <= 0 : target.scrollTop + target.clientHeight >= target.scrollHeight - 1;
       event.preventDefault();
+      if (atEdge && target.matches?.('.google-sheet-grid')) {
+        target.dispatchEvent(new CustomEvent('jarvis-sheet-boundary', { bubbles: true, detail: { axis: 'row', direction } }));
+        return true;
+      }
       if (atEdge) return leaveReader(direction) || true;
       const delta = direction * Math.max(96, target.clientHeight * .72);
       if (typeof target.scrollBy === 'function') target.scrollBy({ top: delta, behavior: 'auto' });
@@ -708,7 +727,7 @@
         event.preventDefault();
         const direction = key === 'ArrowLeft' ? -1 : 1;
         const atEdge = direction < 0 ? sheet.scrollLeft <= 0 : sheet.scrollLeft + sheet.clientWidth >= sheet.scrollWidth - 1;
-        if (atEdge) return leaveReader(direction) || true;
+        if (atEdge) { sheet.dispatchEvent(new CustomEvent('jarvis-sheet-boundary', { bubbles: true, detail: { axis: 'column', direction } })); return true; }
         const delta = direction * Math.max(96, sheet.clientWidth * .72);
         if (typeof sheet.scrollBy === 'function') sheet.scrollBy({ left: delta, behavior: 'auto' });
         else sheet.scrollLeft += delta;
@@ -1103,8 +1122,8 @@
       const value = await googleConnectors.documentPreview({ ...selected, timeZone, ...window });
       if (value?.state === 'rendered' && value.viewer) return { content: value.viewer.text || '', status: 'completed', viewer: value.viewer, viewerStatus: { present: true, kind: value.receipt?.viewer || value.viewer.kind, textChars: value.receipt?.textChars || 0, blocks: value.receipt?.blocks || 0, rows: value.receipt?.rows || 0, tabs: value.receipt?.tabs || 0 } };
       if (value?.state === 'folder') return { content: (value.entries || []).map((entry) => `${entry.number}. ${entry.kind === 'folder' ? '[FOLDER] FOLDER' : 'FILE'} ${entry.number}`).join('\n'), status: 'completed', documentFolder: true };
-      if (value?.state === 'binary' && value?.format?.family === 'pdf' && typeof googleConnectors.documentRange === 'function') { const first = await googleConnectors.documentRange(selected.number, 0, 262144); if (first?.state === 'content' && first.mime === 'application/pdf' && first.start === 0 && Number.isSafeInteger(first.total)) return { content: '', status: 'completed', binary: { kind: 'pdf-range', number: selected.number, first: first.bytes, total: first.total, requestRange: (offset, length) => googleConnectors.documentRange(selected.number, offset, length) } }; return { content: '', status: 'unsupported' }; }
-      if (value?.state === 'binary' && typeof googleConnectors.documentContent === 'function') { const content = await googleConnectors.documentContent(selected.number); if (content?.state === 'content' && content.blob instanceof Blob) return { content: '', status: 'completed', binary: { blob: content.blob, mime: content.mime, total: content.total } }; return { content: '', status: content?.state === 'too_large' ? 'unsupported' : 'completed' }; }
+      if (value?.state === 'binary' && value?.format?.family === 'pdf' && typeof googleConnectors.documentRange === 'function') { const first = await googleConnectors.documentRange(selected.number, 0, 262144); if (first?.state === 'content' && first.mime === 'application/pdf' && first.start === 0 && Number.isSafeInteger(first.total)) return { content: '', status: 'completed', binary: { kind: 'pdf-range', number: selected.number, first: first.bytes, total: first.total, requestRange: (offset, length) => googleConnectors.documentRange(selected.number, offset, length) } }; return { content: '', status: first?.state === 'unavailable' ? 'temporary_error' : 'unsupported', ...(first?.diagnostic ? { transportDiagnostic: first.diagnostic } : {}) }; }
+      if (value?.state === 'binary' && typeof googleConnectors.documentContent === 'function') { const content = await googleConnectors.documentContent(selected.number); if (content?.state === 'content' && content.blob instanceof Blob) return { content: '', status: 'completed', binary: { blob: content.blob, mime: content.mime, total: content.total } }; return { content: '', status: ['too_large', 'unsupported', 'range_unsupported'].includes(content?.state) ? 'unsupported' : 'temporary_error' }; }
       // A transport-successful selection with no viewer is a rendering
       // failure, not a completed document. Explicit supported failure states
       // remain visible; an otherwise unavailable payload retains the existing
@@ -1144,7 +1163,7 @@
           if (!Number.isInteger(error?.status) || error.status < 500 || error.status > 599) throw error;
           result = await performRead();
         }
-        view.binary?.dispose?.(); view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.binary = result?.binary && (result.binary.kind === 'pdf-range' || result.binary.blob instanceof Blob) ? result.binary : null; if (appId === 'sheets' && detail) view.documentNumber = documentTarget(appId, message)?.number || view.documentNumber || 1;
+        view.binary?.dispose?.(); view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.binary = result?.binary && (result.binary.kind === 'pdf-range' || result.binary.blob instanceof Blob) ? result.binary : null; view.transportDiagnostic = result?.transportDiagnostic || null; if (appId === 'sheets' && detail) view.documentNumber = documentTarget(appId, message)?.number || view.documentNumber || 1;
         const receivedStatus = safeViewerStatus(result?.viewerStatus);
         if (receivedStatus) view.viewerStatus = receivedStatus;
         else if (view.viewer) view.viewerStatus = { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 };
@@ -1235,12 +1254,6 @@
           addControl('TODAY', () => { view.dateOffset = 0; loadGoogleBrowser(state.mediaAppId); });
           addControl('NEXT DAY', () => { view.dateOffset += 1; loadGoogleBrowser(state.mediaAppId); });
         }
-        if (view.detail && state.mediaAppId === 'sheets' && view.viewer?.sheet) {
-          const current = view.viewer.sheet;
-          addControl('PREVIOUS ROWS', () => { view.sheetWindow = { rowStart: Math.max(1, (current.startRow || 1) - 50), columnStart: current.columnStart || 1, tabIndex: current.tabIndex || 0 }; void runGoogleAppCommand(state.mediaAppId, app.select(view.documentNumber || 1), true); });
-          addControl('NEXT ROWS', () => { view.sheetWindow = { rowStart: (current.startRow || 1) + 50, columnStart: current.columnStart || 1, tabIndex: current.tabIndex || 0 }; void runGoogleAppCommand(state.mediaAppId, app.select(view.documentNumber || 1), true); });
-          addControl('MORE COLUMNS', () => { view.sheetWindow = { rowStart: current.startRow || 1, columnStart: (current.columnStart || 1) + 26, tabIndex: current.tabIndex || 0 }; void runGoogleAppCommand(state.mediaAppId, app.select(view.documentNumber || 1), true); });
-        }
         if (view.detail) addControl(`BACK TO ${app.collection}`, () => { view.binary?.dispose?.(); view.detail = false; loadGoogleBrowser(state.mediaAppId); });
         addControl('REFRESH', () => { if (view.detail) { view.detail = false; } loadGoogleBrowser(state.mediaAppId); });
         addControl('BACK TO MEDIA', () => hud.back());
@@ -1306,7 +1319,7 @@
               });
             } else if (view.detail && view.viewer) {
               const viewer = make('article', `google-viewer google-viewer-${view.viewer.kind}`, ''); viewer.setAttribute('aria-label', `Read-only ${view.viewer.kind} viewer`); viewer.tabIndex = 0; viewer.dataset.appFocus = 'true'; viewer.append(make('h2', 'google-viewer-title', view.viewer.title));
-              if (view.viewer.kind === 'sheet' || view.viewer.kind === 'table') { const grid = view.viewer.sheet?.rows?.length ? view.viewer.sheet.rows : googleSheetGrid(view.viewer.text), sheet = make('section', 'google-sheet-grid', ''); const firstColumn = view.viewer.sheet?.columnStart || 1; const columnName = (index) => { let value = index, label = ''; while (value > 0) { value -= 1; label = String.fromCharCode(65 + value % 26) + label; value = Math.floor(value / 26); } return label; }; const width = Math.max(1, ...grid.map((row) => row.length)); const letters = Array.from({ length: width }, (_, index) => columnName(firstColumn + index)); const header = make('div', 'google-sheet-row google-sheet-header', ''); header.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(header); grid.forEach((row, rowIndex) => { const line = make('div', 'google-sheet-row', ''); line.append(make('span', 'google-sheet-number', String((view.viewer.sheet?.startRow || 1) + rowIndex)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); }); if (view.viewer.sheet?.tabs?.length) { const tabs = make('p', 'google-sheet-tabs', view.viewer.sheet.tabs.join('  •  ')); viewer.append(tabs); } sheet.addEventListener('scroll', () => { if (state.mediaAppId === 'sheets' && view.detail && !view.busy && sheet.scrollTop + sheet.clientHeight >= sheet.scrollHeight - 12 && grid.length >= 50) { view.sheetWindow = { rowStart: (view.viewer.sheet?.startRow || 1) + 50, columnStart: view.viewer.sheet?.columnStart || 1, tabIndex: view.viewer.sheet?.tabIndex || 0 }; void runGoogleAppCommand('sheets', app.select(view.documentNumber || 1), true); } }); viewer.append(sheet); }
+              if (view.viewer.kind === 'sheet' || view.viewer.kind === 'table') { const grid = view.viewer.sheet?.rows?.length ? view.viewer.sheet.rows : googleSheetGrid(view.viewer.text), sheet = make('section', 'google-sheet-grid', ''); const firstColumn = view.viewer.sheet?.columnStart || 1; const columnName = (index) => { let value = index, label = ''; while (value > 0) { value -= 1; label = String.fromCharCode(65 + value % 26) + label; value = Math.floor(value / 26); } return label; }; const loadWindow = (axis, direction) => { if (state.mediaAppId !== 'sheets' || view.busy) return; const current = view.viewer.sheet || {}; const next = { rowStart: current.startRow || 1, columnStart: current.columnStart || 1, tabIndex: current.tabIndex || 0 }; if (axis === 'row') next.rowStart = Math.max(1, next.rowStart + direction * 50); else next.columnStart = Math.max(1, next.columnStart + direction * 26); if (next.rowStart === current.startRow && next.columnStart === current.columnStart) return; view.sheetWindow = next; void runGoogleAppCommand('sheets', app.select(view.documentNumber || 1), true); }; const width = Math.max(1, ...grid.map((row) => row.length)); const letters = Array.from({ length: width }, (_, index) => columnName(firstColumn + index)); const header = make('div', 'google-sheet-row google-sheet-header', ''); header.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(header); grid.forEach((row, rowIndex) => { const line = make('div', 'google-sheet-row', ''); line.append(make('span', 'google-sheet-number', String((view.viewer.sheet?.startRow || 1) + rowIndex)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); }); if (view.viewer.sheet?.tabs?.length) { const tabs = make('p', 'google-sheet-tabs', view.viewer.sheet.tabs.join('  •  ')); viewer.append(tabs); } sheet.addEventListener('jarvis-sheet-boundary', (event) => loadWindow(event.detail?.axis, event.detail?.direction)); sheet.addEventListener('scroll', () => { if (sheet.scrollTop + sheet.clientHeight >= sheet.scrollHeight - 12 && grid.length >= 50) loadWindow('row', 1); }); viewer.append(sheet); }
               else if (view.viewer.kind === 'document' && view.viewer.blocks?.length) view.viewer.blocks.forEach((block) => { if (block.kind === 'table') { const table = make('section', 'google-viewer-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-viewer-table-row', row.join('  |  ')))); viewer.append(table); } else viewer.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-viewer-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
               else String(view.viewer.text).split(/\n{1,2}/).filter(Boolean).forEach((line) => viewer.append(make('p', 'google-viewer-line', line)));
               outlet.append(viewer); recordVisibleViewer(viewer); queueMicrotask(() => { viewer.focus?.(); viewer.scrollIntoView?.({ block: 'nearest' }); });
@@ -1314,7 +1327,8 @@
               const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message'); email.tabIndex = 0; email.dataset.appFocus = 'true';
               const sender = String(view.email.from || 'unknown sender'), initial = sender.trim().charAt(0).toUpperCase() || '?'; const header = make('section', 'google-email-header', ''); const avatar = make('span', 'google-email-avatar', initial); avatar.setAttribute('aria-hidden', 'true'); const senderBlock = make('div', 'google-email-sender', ''); senderBlock.append(make('strong', 'google-email-from', sender), ...(view.email.to ? [make('span', 'google-email-to', `to ${view.email.to}`)] : [])); header.append(avatar, senderBlock, ...(view.email.date ? [make('time', 'google-email-date', view.email.date)] : []));
               email.append(make('h2', 'google-email-subject', view.email.subject || '(no subject)'), header);
-              if (view.email.blocks?.length) view.email.blocks.forEach((block) => { if (block.kind === 'image') email.append(make('p', 'google-email-image', '[Image]')); else if (block.kind === 'table') { const table = make('section', 'google-email-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-email-table-row', row.join('  |  ')))); email.append(table); } else email.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-email-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
+              if (view.email.html) { const body = make('section', 'google-email-html', ''); body.append(renderSafeEmailHtml(view.email.html)); email.append(body); }
+              else if (view.email.blocks?.length) view.email.blocks.forEach((block) => { if (block.kind === 'image') email.append(make('p', 'google-email-image', '[Image]')); else if (block.kind === 'table') { const table = make('section', 'google-email-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-email-table-row', row.join('  |  ')))); email.append(table); } else email.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-email-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
               else String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email); recordVisibleViewer(email); queueMicrotask(() => { email.focus?.(); email.scrollIntoView?.({ block: 'nearest' }); });
             } else if (view.detail) {
               const missing = make('p', 'google-render-error', view.result || 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);
