@@ -958,7 +958,7 @@
       sheets: { grant: 'google-sheets', title: 'SHEETS', collection: 'SPREADSHEETS', initial: 'SHOW MY GOOGLE SHEETS', itemLabel: 'SHEET', select: (n) => `READ SHEET ${n}` },
       tasks: { grant: 'google-tasks', title: 'TASKS', collection: 'TASKS', initial: 'SHOW MY UNFINISHED TASKS', itemLabel: 'TASK', select: (n) => `SHOW TASK ${n}` },
     });
-    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, viewerStatus: null, viewerReceipt: null, initialized: false, detail: false, dateOffset: 0 }]));
+    const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, binary: null, viewerStatus: null, viewerReceipt: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
     const clearYoutubeProgress = () => { if (youtubeProgressTimer) clearInterval(youtubeProgressTimer); youtubeProgressTimer = null; };
@@ -1101,6 +1101,7 @@
       const value = await googleConnectors.documentPreview({ ...selected, timeZone });
       if (value?.state === 'rendered' && value.viewer) return { content: value.viewer.text || '', status: 'completed', viewer: value.viewer, viewerStatus: { present: true, kind: value.receipt?.viewer || value.viewer.kind, textChars: value.receipt?.textChars || 0, blocks: value.receipt?.blocks || 0, rows: value.receipt?.rows || 0, tabs: value.receipt?.tabs || 0 } };
       if (value?.state === 'folder') return { content: (value.entries || []).map((entry) => `${entry.number}. ${entry.kind === 'folder' ? '[FOLDER] FOLDER' : 'FILE'} ${entry.number}`).join('\n'), status: 'completed', documentFolder: true };
+      if (value?.state === 'binary' && typeof googleConnectors.documentContent === 'function') { const content = await googleConnectors.documentContent(selected.number); if (content?.state === 'content' && content.blob instanceof Blob) return { content: '', status: 'completed', binary: { blob: content.blob, mime: content.mime, total: content.total } }; return { content: '', status: content?.state === 'too_large' ? 'unsupported' : 'completed' }; }
       // A transport-successful selection with no viewer is a rendering
       // failure, not a completed document. Explicit supported failure states
       // remain visible; an otherwise unavailable payload retains the existing
@@ -1140,7 +1141,7 @@
           if (!Number.isInteger(error?.status) || error.status < 500 || error.status > 599) throw error;
           result = await performRead();
         }
-        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = result?.documentFolder ? false : detail;
+        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.binary = result?.binary?.blob instanceof Blob ? result.binary : null; view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.binary ? { present: true, kind: 'document', textChars: 0, blocks: 0, rows: 0, tabs: 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = result?.documentFolder ? false : detail;
         view.email = safeGoogleEmail(view.email);
         if (appId === 'calendar' && detail && view.calendar) {
           const selected = view.calendar.events.find((event) => String(message).match(new RegExp(`\\b${event.number}\\b`)));
@@ -1149,7 +1150,7 @@
             if (range && !view.result.includes(range)) view.result = `${range}\n${view.result}`;
           }
         }
-        const hasPresentation = Boolean(view.viewer || (appId === 'gmail' && view.email));
+        const hasPresentation = Boolean(view.viewer || view.binary || (appId === 'gmail' && view.email));
         const declaredOutcome = String(result?.status || 'completed');
         const receivedOutcomeInsteadOfViewer = new Set(['empty', 'unsupported', 'unavailable', 'invalid_request', 'needs_selection', 'reconnect_required', 'not_authorized', 'scope_denied', 'permission_denied', 'api_unavailable', 'temporary_error']).has(declaredOutcome);
         // Receipt state is deliberately per app. A successful Sheet must
@@ -1271,7 +1272,22 @@
                 status.textContent = view.status;
               }
             };
-            if (view.detail && view.viewer) {
+            if (view.detail && view.binary) {
+              const binary = make('article', 'google-viewer google-viewer-document', ''); binary.setAttribute('aria-label', 'Read-only document preview'); binary.tabIndex = 0; binary.dataset.appFocus = 'true'; binary.append(make('h2', 'google-viewer-title', 'AUTHORIZED DOCUMENT'));
+              outlet.append(binary); recordVisibleViewer(binary);
+              queueMicrotask(async () => {
+                try {
+                  const mime = String(view.binary.mime || '').toLowerCase();
+                  if (mime === 'application/pdf') { if (!globalThis.JarvisPdfPreview?.render) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.render) throw new Error('PDF renderer unavailable'); await globalThis.JarvisPdfPreview.render(view.binary.blob, binary); }
+                  else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && globalThis.JarvisOfficePreview?.renderDocx) await globalThis.JarvisOfficePreview.renderDocx(view.binary.blob, binary);
+                  else if (['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet'].includes(mime) && globalThis.JarvisOfficePreview?.renderWorkbook) await globalThis.JarvisOfficePreview.renderWorkbook(view.binary.blob, binary);
+                  else if (/^image\/(?:jpeg|png|gif|webp)$/.test(mime)) { const image = document.createElement('img'); image.className = 'document-test-image'; image.alt = 'Authorized read-only image preview'; image.src = URL.createObjectURL(view.binary.blob); binary.replaceChildren(image); }
+                  else if (/^text\/(?:plain|markdown|csv|tab-separated-values)$/.test(mime)) { const text = await view.binary.blob.text(); binary.replaceChildren(make('pre', 'google-viewer-line', text.slice(0, 120000))); }
+                  else throw new Error('Unsupported safe document renderer');
+                  binary.focus?.({ preventScroll: true }); recordVisibleViewer(binary);
+                } catch { view.binary = null; view.status = `${app.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS`; render(hud.snapshot()); }
+              });
+            } else if (view.detail && view.viewer) {
               const viewer = make('article', `google-viewer google-viewer-${view.viewer.kind}`, ''); viewer.setAttribute('aria-label', `Read-only ${view.viewer.kind} viewer`); viewer.tabIndex = 0; viewer.dataset.appFocus = 'true'; viewer.append(make('h2', 'google-viewer-title', view.viewer.title));
               if (view.viewer.kind === 'sheet' || view.viewer.kind === 'table') { const grid = view.viewer.sheet?.rows?.length ? view.viewer.sheet.rows : googleSheetGrid(view.viewer.text), sheet = make('section', 'google-sheet-grid', ''); const width = Math.max(1, ...grid.map((row) => row.length)); const letters = Array.from({ length: width }, (_, index) => String.fromCharCode(65 + index)); const header = make('div', 'google-sheet-row google-sheet-header', ''); header.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(header); grid.forEach((row, rowIndex) => { const line = make('div', 'google-sheet-row', ''); line.append(make('span', 'google-sheet-number', String((view.viewer.sheet?.startRow || 1) + rowIndex)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); }); if (view.viewer.sheet?.tabs?.length) { const tabs = make('p', 'google-sheet-tabs', view.viewer.sheet.tabs.join('  •  ')); viewer.append(tabs); } viewer.append(sheet); }
               else if (view.viewer.kind === 'document' && view.viewer.blocks?.length) view.viewer.blocks.forEach((block) => { if (block.kind === 'table') { const table = make('section', 'google-viewer-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-viewer-table-row', row.join('  |  ')))); viewer.append(table); } else viewer.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-viewer-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
