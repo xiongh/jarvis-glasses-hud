@@ -343,7 +343,8 @@ test('canonical HUD uses Media as the app home and retains the secured phone and
   const ids = hud.MENU.map((item) => item.id);
   assert.deepEqual(ids, ['ai', 'vision', 'media', 'settings']);
   assert.equal(hud.MEDIA_APPS.some((item) => item.id === 'youtube'), true);
-  assert.equal(hud.MEDIA_APPS.filter((item) => item.experience === 'google-app').length, 7);
+  assert.equal(hud.MEDIA_APPS.filter((item) => item.experience === 'google-app').length, 5, 'five verified Google Apps remain launchable while viewer work is paused');
+  for (const id of ['drive', 'sheets']) { const item = hud.MEDIA_APPS.find((candidate) => candidate.id === id); assert.equal(item.experience, 'status'); assert.equal(item.status, 'TEMPORARILY UNAVAILABLE'); }
   assert.equal(hud.MENU.find((item) => item.id === 'vision').available, false, 'camera Vision remains explicitly unavailable pending native integration');
   for (const file of ['staging-passkey.html', 'staging-passkey.js', 'staging-apps-connect.html', 'staging-apps-connect.js', 'auth-config.js', 'unlock.html', 'unlock.js', 'youtube-player.js', 'connectors.js', 'connectors-config.js', 'google-apps.html', 'google-apps.js']) assert.equal(fs.existsSync(path.join(root, file)), true, `${file} remains part of the canonical app`);
   const authConfig = fs.readFileSync(path.join(root, 'auth-config.js'), 'utf8');

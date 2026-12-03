@@ -416,9 +416,13 @@
     { id: 'gmail', title: 'GMAIL', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
     { id: 'calendar', title: 'CALENDAR', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
     { id: 'contacts', title: 'CONTACTS', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
-    { id: 'drive', title: 'DRIVE', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
+    // Viewer work is preserved behind this temporary availability gate.  It
+    // deliberately changes neither the phone-managed grant nor any relay
+    // route, so Drive can be restored by changing this launcher record only.
+    { id: 'drive', title: 'DRIVE', status: 'TEMPORARILY UNAVAILABLE', experience: 'status' },
     { id: 'documents', title: 'DOCS', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
-    { id: 'sheets', title: 'SHEETS', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
+    // Sheets is likewise paused without disconnecting its read-only grant.
+    { id: 'sheets', title: 'SHEETS', status: 'TEMPORARILY UNAVAILABLE', experience: 'status' },
     { id: 'tasks', title: 'TASKS', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
     { id: 'outlook-mail', title: 'OUTLOOK MAIL', status: 'GLASSES ADAPTER NOT AVAILABLE', experience: 'status' },
     { id: 'outlook-calendar', title: 'OUTLOOK CALENDAR', status: 'GLASSES ADAPTER NOT AVAILABLE', experience: 'status' },

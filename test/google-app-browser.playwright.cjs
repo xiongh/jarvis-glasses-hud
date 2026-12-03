@@ -53,9 +53,13 @@ async function main() {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'OPEN JARVIS MENU' }).click();
     await page.getByRole('button', { name: /^MEDIA/ }).click();
+    for (const appId of ['drive', 'sheets']) {
+      const tile = page.locator(`button[data-media-app="${appId}"]`);
+      assert.match(await tile.innerText(), /TEMPORARILY UNAVAILABLE/, `${appId} preserves its launcher tile while browsing work is paused`);
+    }
     const apps = [
       ['calendar', 'CALENDAR', 'EVENT', 'Planning'], ['gmail', 'GMAIL', 'EMAIL', 'Quarterly update'], ['contacts', 'CONTACTS', 'CONTACT', 'Taylor Example'],
-      ['drive', 'DRIVE', 'FILE', 'Project plan'], ['documents', 'DOCS', 'DOCUMENT', 'Project brief'], ['sheets', 'SHEETS', 'SHEET', 'Budget'], ['tasks', 'TASKS', 'TASK', 'Review proposal'],
+      ['documents', 'DOCS', 'DOCUMENT', 'Project brief'], ['tasks', 'TASKS', 'TASK', 'Review proposal'],
     ];
     for (const [appId, name, item, detail] of apps) {
       await page.locator(`button[data-media-app="${appId}"]`).click();
@@ -114,25 +118,9 @@ async function main() {
       if (name === 'DOCS') assert.equal(await page.locator('.google-document-page').count(), 0, 'Docs returns to its own native list after Back');
       await page.getByRole('button', { name: 'BACK TO MEDIA' }).click();
     }
-    // Use a fresh HUD runtime so this verifies the actual initial Drive
-    // collection → selection → detail pipeline rather than a prior request.
-    await page.reload({ waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'OPEN JARVIS MENU' }).click();
-    await page.getByRole('button', { name: /^MEDIA/ }).click();
-    await page.locator('button[data-media-app="drive"]').click();
-    await page.getByRole('button', { name: /^FILE 3:/ }).click();
-    await page.locator('.document-test-pdfjs canvas').waitFor();
-    await page.getByText(/PAGE 1 OF 1/).waitFor();
-    assert.match(await page.locator('.document-test-pdfjs').textContent(), /PAGE 1 OF 1/, 'Drive renders a visible PDF.js page through bounded device delivery');
-    await page.locator('.google-viewer').focus(); await page.keyboard.press('ArrowUp');
-    assert.match(await page.evaluate(() => document.activeElement.textContent), /BACK TO/, 'PDF reader leaves its focused viewer at the upper edge');
-    await page.getByRole('button', { name: 'BACK TO FILES' }).click();
-    await page.getByRole('button', { name: /^FILE 1:/ }).click();
-    await page.getByRole('button', { name: 'BACK TO FILES' }).click();
-    await page.getByRole('button', { name: /^FILE 2:/ }).click();
-    await page.getByText('CONTENT DID NOT RENDER').waitFor();
-    assert.equal(await page.getByText('READ-ONLY · COMPLETE').count(), 0, 'missing viewer data must never be labelled complete');
-    assert.equal(await page.getByText(/STAGING VIEWER DIAGNOSTIC · DRIVE · DETAIL · DATA NOT RECEIVED NO VIEWER · VISIBLE NO/).count(), 1, 'the HUD exposes a current-app, content-free diagnostic receipt');
+    // Drive is intentionally paused at the launcher for this release. Its
+    // secure viewer pipeline remains covered by its focused tests, but this
+    // end-to-end launch test must not reopen a deferred feature accidentally.
     assert.equal(await page.getByText(/PAIRING ID/).count(), 0, 'the glasses must never render a pairing code');
     assert.equal(emailReadAttempts, 2, 'one transient Gmail 503 is retried once through the existing read-only path');
     assert.ok(relayRequests.includes('/v1/hud/commands'), 'native app viewers must use the device-scoped relay command path');
