@@ -33,7 +33,7 @@ test('staging release audit permits only the isolated staging approval page as i
   const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'jarvis-staging-audit-'));
   const { PUBLIC_FILES } = require('../scripts/prepare-release.cjs');
   try {
-    for (const file of PUBLIC_FILES) fs.copyFileSync(path.join(source, file), path.join(temporary, file));
+    for (const file of PUBLIC_FILES) { const destination = path.join(temporary, file); fs.mkdirSync(path.dirname(destination), { recursive: true }); fs.copyFileSync(path.join(source, file), destination); }
     fs.copyFileSync(path.join(source, 'staging', 'auth-config.js'), path.join(temporary, 'auth-config.js'));
     fs.copyFileSync(path.join(source, 'staging', 'connectors-config.js'), path.join(temporary, 'connectors-config.js'));
     assert.equal(auditPublication(temporary).credentialsFound, false);
