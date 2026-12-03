@@ -1086,6 +1086,28 @@
       googlePairTimer = setInterval(() => { void checkGooglePairing(); }, 1000);
       void checkGooglePairing();
     };
+    const documentTarget = (appId, command) => {
+      const number = Number((String(command || '').match(/\b(\d{1,2})\b/) || [])[1]);
+      if (!Number.isInteger(number) || number < 1 || number > 10) return null;
+      if (appId === 'drive') return { target: /OPEN FOLDER/i.test(command) ? 'folder' : 'drive', number };
+      if (appId === 'documents') return { target: 'document', number };
+      if (appId === 'sheets') return { target: 'spreadsheet', number };
+      return null;
+    };
+    const documentPreviewResult = async (appId, command) => {
+      const selected = documentTarget(appId, command);
+      if (!selected || !googleConnectors?.paired() || typeof googleConnectors.documentPreview !== 'function') return null;
+      const timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'UTC'; } })();
+      const value = await googleConnectors.documentPreview({ ...selected, timeZone });
+      if (value?.state === 'rendered' && value.viewer) return { content: value.viewer.text || '', status: 'completed', viewer: value.viewer, viewerStatus: { present: true, kind: value.receipt?.viewer || value.viewer.kind, textChars: value.receipt?.textChars || 0, blocks: value.receipt?.blocks || 0, rows: value.receipt?.rows || 0, tabs: value.receipt?.tabs || 0 } };
+      if (value?.state === 'folder') return { content: (value.entries || []).map((entry) => `${entry.number}. ${entry.kind === 'folder' ? '[FOLDER] FOLDER' : 'FILE'} ${entry.number}`).join('\n'), status: 'completed', documentFolder: true };
+      // A transport-successful selection with no viewer is a rendering
+      // failure, not a completed document. Explicit supported failure states
+      // remain visible; an otherwise unavailable payload retains the existing
+      // CONTENT DID NOT RENDER diagnostic path.
+      const state = typeof value?.state === 'string' ? value.state : 'unavailable';
+      return { content: '', status: ['unsupported', 'needs_selection', 'empty', 'not_authorized'].includes(state) ? state : 'completed' };
+    };
     const runGoogleAppCommand = async (appId, command, detail = false) => {
       const screen = GOOGLE_APP_SCREENS[appId], view = googleAppViews[appId];
       if (!screen || !view || view.busy) return;
@@ -1102,6 +1124,8 @@
         // devices, or expose a provider resource identifier.
         const performRead = async () => {
           if (!googleConnectors?.paired()) await googleAppsActions.restore();
+          const documentPreview = detail ? await documentPreviewResult(appId, message) : null;
+          if (documentPreview) return documentPreview;
           if (googleConnectors?.paired()) return googleConnectors.runCommand(message, { structured: true });
           if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return null; }
           if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
@@ -1116,7 +1140,7 @@
           if (!Number.isInteger(error?.status) || error.status < 500 || error.status > 599) throw error;
           result = await performRead();
         }
-        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = detail;
+        view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.viewerStatus = safeViewerStatus(result?.viewerStatus) || (view.viewer ? { present: true, kind: view.viewer.kind, textChars: view.viewer.text.length, blocks: view.viewer.blocks?.length || 0, rows: view.viewer.sheet?.rows?.length || 0, tabs: view.viewer.sheet?.tabs?.length || 0 } : view.email ? { present: true, kind: 'email', textChars: view.email.body.length, blocks: 0, rows: 0, tabs: 0 } : { present: false, kind: 'none', textChars: 0, blocks: 0, rows: 0, tabs: 0 }); view.detail = result?.documentFolder ? false : detail;
         view.email = safeGoogleEmail(view.email);
         if (appId === 'calendar' && detail && view.calendar) {
           const selected = view.calendar.events.find((event) => String(message).match(new RegExp(`\\b${event.number}\\b`)));

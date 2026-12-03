@@ -97,6 +97,22 @@ test('connectivity test is sent through the existing device-scoped command chann
   assert.equal(JSON.parse(calls.find((call) => call.url.endsWith('/v1/hud/commands')).options.body).message, '__JARVIS_GOOGLE_CONNECTIVITY_TEST_V1__');
 });
 
+test('document preview reuses the renewed approved-device capability and exposes no provider reference', async () => {
+  const now = 3_000_000; const calls = [];
+  const client = createGoogleConnectorClient({ workerOrigin: 'https://relay.example.workers.dev', enabled: true, now: () => now,
+    fetchImpl: async (url, options = {}) => { calls.push({ url: String(url), options }); if (String(url).endsWith('/v1/hud/renew')) return response(200, { deviceId: `hud_${'a'.repeat(32)}`, accessToken: 'b'.repeat(64), renewalToken: 'c'.repeat(64), expiresAt: now + 900_000, deviceExpiresAt: now + 30 * 86400000, apps: APPS }); if (String(url).endsWith('/v1/device/documents/preview')) return response(200, { state: 'rendered', rendered: true, viewer: { kind: 'document', title: 'Safe document', text: 'Bounded content' }, receipt: { viewer: 'document', textChars: 15, blocks: 0, rows: 0, tabs: 0 }, providerId: 'must not be trusted by HUD' }); throw new Error('Unexpected relay route.'); },
+    storage: { read: async () => ({ workerOrigin: 'https://relay.example.workers.dev', deviceId: `hud_${'a'.repeat(32)}`, renewalToken: 'a'.repeat(64), deviceExpiresAt: now + 30 * 86400000 }), write: async () => {}, remove: async () => {} } });
+  await client.restore();
+  const result = await client.documentPreview({ target: 'document', number: 1, timeZone: 'America/Chicago' });
+  assert.equal(result.viewer.text, 'Bounded content');
+  const request = calls.find((call) => call.url.endsWith('/v1/device/documents/preview'));
+  assert.deepEqual(JSON.parse(request.options.body), { target: 'document', number: 1, timeZone: 'America/Chicago' });
+  assert.equal(request.options.headers.Authorization, `Bearer ${'b'.repeat(64)}`);
+  assert.equal(request.options.headers['X-Jarvis-HUD'], 'connected-apps');
+  assert.equal(request.options.credentials, 'omit');
+  assert.equal(JSON.stringify(request.options).includes('providerId'), false);
+});
+
 test('pairing validates the opaque ID, eight-digit code, poll secret, and three-minute lifetime', async () => {
   const now = 1_000_000;
   let sent;

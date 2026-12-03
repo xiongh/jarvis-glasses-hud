@@ -21,14 +21,14 @@
   function normalizeCompanionUrl(value){try{const u=new URL(String(value||''));if(u.protocol!=='https:'||u.username||u.password||u.pathname!=='/connect-apps.html'||u.search||u.hash||!u.hostname.endsWith('.ts.net'))return'';return u.href;}catch{return'';}}
   function createGoogleConnectorClient({workerOrigin,enabled=false,fetchImpl=globalThis.fetch,now=Date.now,pollMs=1000,maxWaitMs=45000,requestTimeoutMs=10000,storage=indexedDbSessionStore()}={}){
     const base=normalizeOrigin(workerOrigin);let pairing=null,deviceToken='',deviceId='',renewalToken='',deviceExpiresAt=0,expiresAt=0,apps=[],persistent=false,renewInFlight=null,restoreInFlight=null,lastResult=null;
-    const request=async(path,{method='GET',body,token=''}={})=>{
+    const request=async(path,{method='GET',body,token='',headers:extraHeaders={}}={})=>{
       if(!enabled||!base)throw new Error('Google Apps relay is not configured.');
       const diagnosticPath=path.replace(/^\/v1\/hud\/commands\/[a-f0-9]{40}$/, '/v1/hud/commands/:jobId');
       const label=`Google Apps ${method} ${diagnosticPath}`;
       const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),requestTimeoutMs);
       let r,data;
       try {
-        r=await fetchImpl(`${base}${path}`,{method,signal:controller.signal,mode:'cors',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',headers:{Accept:'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{}),...(token?{Authorization:`Bearer ${token}`}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+        r=await fetchImpl(`${base}${path}`,{method,signal:controller.signal,mode:'cors',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',headers:{Accept:'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{}),...(token?{Authorization:`Bearer ${token}`}:{}),...extraHeaders},...(body!==undefined?{body:JSON.stringify(body)}:{})});
         try{data=await r.json();}catch{if(controller.signal.aborted)throw new Error('timeout');data=null;}
       } catch {
         const reason=controller.signal.aborted?'timed out':globalThis.navigator?.onLine===false?'failed because this device is offline':'could not reach the relay; check network, DNS, or browser CORS restrictions';
@@ -54,6 +54,9 @@
     };
     return Object.freeze({
       available:()=>Boolean(enabled&&base),paired:()=>Boolean(deviceToken&&expiresAt>now()),get apps(){return [...apps];},get expiresAt(){return expiresAt;},get persistent(){return persistent;},get lastResult(){return lastResult?{...lastResult,...(lastResult.diagnostic?{diagnostic:{...lastResult.diagnostic}}:{})}:null;},commandHelp,clear,
+      // Document reads reuse the existing in-memory approved-device bearer.
+      // Only server-selected ordinal operations may cross this boundary.
+      documentPreview:async({target,number,timeZone}={})=>{if(!['drive','folder','document','spreadsheet','folder-back'].includes(target)||!Number.isInteger(number)||number<1||number>10)throw new Error('Document selection is invalid.');if(!deviceToken||expiresAt<=now()){if(!await renew())throw new Error('Glasses authorization expired. Restore the saved approval or pair again on the phone.');}const body={target,number,...(typeof timeZone==='string'&&timeZone.length<=64?{timeZone}:{})};const send=()=>request('/v1/device/documents/preview',{method:'POST',body,token:deviceToken,headers:{'X-Jarvis-HUD':'connected-apps'}});try{return await send();}catch(error){if(error.status!==401||!await renew())throw error;return send();}},
       // The caller obtains this response only through the existing HttpOnly
       // owner-session route. Validation and persistence are identical to a
       // normal phone-approved pairing response; no owner credential is kept.
