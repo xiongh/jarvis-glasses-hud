@@ -17,6 +17,16 @@ const makeEvent = (key, target = { tagName: 'BODY' }) => ({
   preventDefault() { this.prevented = true; },
 });
 
+test('Slack exits target Media and Main Menu explicitly and repeated activation is idempotent',()=>{
+  for(const [destination,screen] of [['media','media-apps'],['menu','menu']]){
+    const hud=createHud();hud.select();hud.move(2);hud.select();
+    hud.chooseMedia(require('../app').MEDIA_APPS.findIndex(app=>app.id==='slack'));hud.select();
+    assert.equal(hud.snapshot().screen,'slack');
+    hud.leaveSlack(destination);assert.equal(hud.snapshot().screen,screen);
+    hud.leaveSlack(destination);assert.equal(hud.snapshot().screen,screen);
+  }
+});
+
 test('Enter with lost focus is consumed instead of selecting back to the main menu', () => {
   const hud = makeAppsHud();
   const body = { matches: () => false };

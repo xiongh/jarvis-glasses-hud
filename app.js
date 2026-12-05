@@ -662,7 +662,11 @@
     };
     const openMediaChat = () => { state = { ...state, screen: 'chat', launch: 'media' }; return commit(); };
     const chooseMedia = (index) => { if (Number.isInteger(index) && index >= 0 && index < MEDIA_APPS.length) state = { ...state, mediaSelected: index, mediaBackFocused: false }; return commit(); };
-    return { snapshot, move, select, back, handleKey, openMediaChat, chooseMedia, render: commit };
+    const leaveSlack = (destination) => {
+      if(state.screen==='slack'&&['media','menu'].includes(destination))state={...state,screen:destination==='media'?'media-apps':'menu',mediaBackFocused:false,launch:''};
+      return commit();
+    };
+    return { snapshot, move, select, back, handleKey, openMediaChat, chooseMedia, leaveSlack, render: commit };
   }
 
   function handleConnectAppsKey(event, { hud, outlet, document }) {
@@ -1201,9 +1205,12 @@
       } finally { view.busy = false; render(hud.snapshot()); }
     };
     const loadGoogleBrowser = (appId) => { const view = googleAppViews[appId]; if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), false); };
-    const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0,channels:null};
-    const readSlack=async(selection=null)=>{
+    const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0,channels:null,cooldownUntil:0};
+    const readSlack=async(selection=null,kind=slack.kind)=>{
       if(slack.busy)return;
+      if(slack.cooldownUntil>Date.now()){slack.status=`Slack cooldown: wait ${Math.ceil((slack.cooldownUntil-Date.now())/1000)} seconds, then Refresh.`;render(hud.snapshot());return;}
+      if(slack.kind!==kind)slack.items=[];
+      slack.kind=kind;slack.selected=selection;
       const generation=++slack.generation;slack.busy=true;slack.status='Loading Slack…';render(hud.snapshot());
       try{
         if(document.body?.dataset?.jarvisSession!=='authenticated')throw Error('Unlock JARVIS to read Slack.');
@@ -1213,10 +1220,16 @@
         const response=await fetch('https://jarvis-connect-staging.hlao-xiong.workers.dev/v1/device/slack/read',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json','X-Jarvis-Slack-Handoff':handoff.handoff},body:JSON.stringify(selection?{selection}:{operation:'channels'}),cache:'no-store',referrerPolicy:'no-referrer'});
         const result=await response.json();
         if(generation!==slack.generation)return;
-        if(!response.ok)throw Error(result.code==='PROVIDER_LOCAL_LIMIT'||result.code==='PROVIDER_RATE_LIMITED'?'Slack is rate limited. Wait one minute and refresh.':result.code==='PROVIDER_NOT_CONNECTED'?'Connect Slack from your phone.':'Slack read unavailable. Code: '+(result.code||'NETWORK'));
+        if(!response.ok){
+          if(response.status===429){const delay=Number(response.headers.get('Retry-After'));slack.cooldownUntil=Date.now()+1000*(Number.isFinite(delay)&&delay>0?Math.min(delay,86400):60);}
+          const labels={SLACK_NOT_IN_CHANNEL:'The Slack bot is not in this channel. Add the existing JARVIS Connect Staging app to this channel in Slack on your phone.',SLACK_CHANNEL_UNAVAILABLE:'This channel is unavailable to the connected Slack bot.',SLACK_SCOPE_MISSING:'Slack rejected the existing grant. Review this connection on the phone; no permissions were changed.',SLACK_TOKEN_INVALID:'Slack rejected its token. Review the connection on your phone.',SLACK_TOKEN_REVOKED:'Slack access was revoked. Review the connection on your phone.',SLACK_ACCOUNT_INACTIVE:'The Slack workspace or bot account is inactive.',PROVIDER_NOT_CONNECTED:'Connect Slack from your phone.'};
+          const diagnostic=result.diagnostic;
+          const detail=diagnostic&&/^slack-(channels|history)$/.test(diagnostic.stage)&&/^[A-Za-z0-9_]{1,60}$/.test(diagnostic.category)?` STEP ${diagnostic.stage} · HTTP ${Number.isInteger(diagnostic.http)?diagnostic.http:'none'} · ${diagnostic.category}`:'';
+          throw Error((response.status===429?`Slack cooldown: wait ${Math.ceil((slack.cooldownUntil-Date.now())/1000)} seconds, then Refresh.`:labels[result.code]||'Slack read unavailable. Code: '+(result.code||'NETWORK'))+detail);
+        }
         if(!['channels','messages'].includes(result.kind)||!Array.isArray(result.items))throw Error('Slack response is unavailable.');
-        slack.kind=result.kind;slack.items=result.items;slack.next=result.next;slack.selected=selection;
-        if(result.kind==='channels')slack.channels={items:result.items,next:result.next,selection,expiresAt:Date.now()+600000};
+        slack.kind=result.kind;slack.items=result.kind==='channels'?[...new Map(result.items.map((item,index)=>[item.key||item.selection||index,item])).values()]:result.items;slack.next=result.next;slack.selected=selection;
+        if(result.kind==='channels')slack.channels={items:slack.items,next:result.next,selection,expiresAt:Date.now()+600000};
         slack.status=result.items.length?'Read-only':'No '+result.kind+' found.';
       }catch(error){if(generation===slack.generation){slack.items=[];slack.next=null;slack.status=error.message||'Slack network error. Refresh to retry.';}}
       finally{if(generation===slack.generation){slack.busy=false;render(hud.snapshot());}}
@@ -1231,7 +1244,7 @@
         outlet.append(make('h1','detail-title','SLACK'),make('p','status',slack.status));
         const action=(label,run)=>{const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.addEventListener('click',run);outlet.append(button);return button;};
         if(slack.kind==='channels'){
-          for(const item of slack.items)action('# '+item.title,()=>void readSlack(item.selection));
+          for(const item of slack.items)action('# '+item.title+(item.isMember===false?' · BOT NOT IN CHANNEL':''),()=>void readSlack(item.selection,'messages'));
         }else{
           const reader=make('article','google-viewer','');
           reader.tabIndex=0;reader.dataset.appFocus='true';reader.setAttribute('aria-label','Slack messages');
@@ -1242,15 +1255,15 @@
         if(slack.next)action('MORE '+slack.kind.toUpperCase(),()=>void readSlack(slack.next));
         const refresh=action('REFRESH',()=>void readSlack(slack.selected));refresh.disabled=slack.busy;
         action(slack.kind==='messages'?'BACK TO CHANNELS':'BACK TO MEDIA',()=>{
-          if(slack.kind!=='messages'){hud.back();return;}
+          if(slack.kind!=='messages'){hud.leaveSlack('media');return;}
           // Back must not consume another provider read or hit the channel
           // quota. Reuse only this unlocked document's bounded collection.
           if(slack.channels?.expiresAt>Date.now()){
             slack.generation++;slack.busy=false;slack.kind='channels';slack.items=slack.channels.items;
             slack.next=slack.channels.next;slack.selected=slack.channels.selection;slack.status='Read-only';render(hud.snapshot());
-          }else void readSlack();
+          }else void readSlack(null,'channels');
         });
-        action('MAIN MENU',()=>{hud.back();hud.back();});
+        action('MAIN MENU',()=>hud.leaveSlack('menu'));
         queueMicrotask(()=>{const first=outlet.querySelector('[data-app-focus]');first?.focus();});
         return;
       }
@@ -1627,7 +1640,7 @@
     };
     hud = createHud({ render });
     document.addEventListener?.('jarvis-session-locked', () => {
-      slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;
+      slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;slack.cooldownUntil=0;
       deviceAppsReady = false;
       chatRequestGeneration += 1; chatBusy = false; lastChatTransport = { category: 'none', status: null }; conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); pendingChatMessage = ''; retryChatMessage = ''; lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; visibleConversation = 'glm';
     });
