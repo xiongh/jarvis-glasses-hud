@@ -424,6 +424,7 @@
     // Sheets is likewise paused without disconnecting its read-only grant.
     { id: 'sheets', title: 'SHEETS', status: 'TEMPORARILY UNAVAILABLE', experience: 'status' },
     { id: 'tasks', title: 'TASKS', status: 'PHONE-MANAGED CONNECTION', experience: 'google-app' },
+    { id: 'slack', title: 'SLACK', status: 'PHONE-MANAGED CONNECTION', experience: 'slack' },
     { id: 'outlook-mail', title: 'OUTLOOK MAIL', status: 'GLASSES ADAPTER NOT AVAILABLE', experience: 'status' },
     { id: 'outlook-calendar', title: 'OUTLOOK CALENDAR', status: 'GLASSES ADAPTER NOT AVAILABLE', experience: 'status' },
     { id: 'facebook', title: 'FACEBOOK', status: 'GLASSES ADAPTER NOT AVAILABLE', experience: 'status' },
@@ -640,13 +641,13 @@
         state = { ...state, screen: item?.id === 'ai' ? 'chat' : item?.id === 'media' ? 'media-apps' : 'detail', launch: '' };
       } else if (state.screen === 'media-apps') {
         const app = MEDIA_APPS[state.mediaSelected];
-        state = state.mediaBackFocused ? { ...state, screen: 'menu', mediaBackFocused: false, launch: '' } : { ...state, screen: app?.experience === 'youtube' ? 'youtube' : app?.experience === 'google-app' ? 'google-app' : 'media-status', mediaAppId: app?.id || '', launch: 'media' };
+        state = state.mediaBackFocused ? { ...state, screen: 'menu', mediaBackFocused: false, launch: '' } : { ...state, screen: app?.experience === 'slack' ? 'slack' : app?.experience === 'youtube' ? 'youtube' : app?.experience === 'google-app' ? 'google-app' : 'media-status', mediaAppId: app?.id || '', launch: 'media' };
       }
       else state = { screen: 'menu', selected: state.selected };
       return commit();
     };
     const back = () => {
-      if (state.screen === 'media-status' || state.screen === 'google-app' || state.screen === 'youtube' || (state.screen === 'chat' && state.launch === 'media')) state = { ...state, screen: 'media-apps', mediaBackFocused: false, launch: '' };
+      if (state.screen === 'slack' || state.screen === 'media-status' || state.screen === 'google-app' || state.screen === 'youtube' || (state.screen === 'chat' && state.launch === 'media')) state = { ...state, screen: 'media-apps', mediaBackFocused: false, launch: '' };
       else if (state.screen === 'detail' || state.screen === 'chat' || state.screen === 'connect-apps') state = { ...state, screen: 'menu' };
       else if (state.screen === 'menu') state = { ...state, screen: 'welcome' };
       return commit();
@@ -691,7 +692,7 @@
 
   function handleAppScreenKey(event, { hud, outlet, document }) {
     const key = navigationKey(event);
-    if (hud.snapshot().screen !== 'google-app') return false;
+    if (!['google-app','slack'].includes(hud.snapshot().screen)) return false;
     if (key === 'Escape' || key === 'Backspace') { event.preventDefault(); hud.back(); return true; }
     if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return key !== 'Escape';
     const reader = document.activeElement?.closest?.('.google-viewer, .google-email-reader, .google-sheet-grid, .google-document-page, .google-native-detail');
@@ -1200,11 +1201,50 @@
       } finally { view.busy = false; render(hud.snapshot()); }
     };
     const loadGoogleBrowser = (appId) => { const view = googleAppViews[appId]; if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), false); };
+    const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0};
+    const readSlack=async(selection=null)=>{
+      if(slack.busy)return;
+      const generation=++slack.generation;slack.busy=true;slack.status='Loading Slack…';render(hud.snapshot());
+      try{
+        if(document.body?.dataset?.jarvisSession!=='authenticated')throw Error('Unlock JARVIS to read Slack.');
+        const auth=await fetch('https://jarvis-auth-staging.hlao-xiong.workers.dev/v1/connect/slack-read/handoff',{method:'POST',credentials:'include',headers:{'X-Jarvis-HUD':'slack-read'},cache:'no-store',referrerPolicy:'no-referrer'});
+        const handoff=await auth.json();
+        if(!auth.ok||typeof handoff.handoff!=='string')throw Error('Your glasses session could not be validated. Unlock JARVIS and retry.');
+        const response=await fetch('https://jarvis-connect-staging.hlao-xiong.workers.dev/v1/device/slack/read',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json','X-Jarvis-Slack-Handoff':handoff.handoff},body:JSON.stringify(selection?{selection}:{operation:'channels'}),cache:'no-store',referrerPolicy:'no-referrer'});
+        const result=await response.json();
+        if(generation!==slack.generation)return;
+        if(!response.ok)throw Error(result.code==='PROVIDER_LOCAL_LIMIT'||result.code==='PROVIDER_RATE_LIMITED'?'Slack is rate limited. Wait one minute and refresh.':result.code==='PROVIDER_NOT_CONNECTED'?'Connect Slack from your phone.':'Slack read unavailable. Code: '+(result.code||'NETWORK'));
+        if(!['channels','messages'].includes(result.kind)||!Array.isArray(result.items))throw Error('Slack response is unavailable.');
+        slack.kind=result.kind;slack.items=result.items;slack.next=result.next;slack.selected=selection;
+        slack.status=result.items.length?'Read-only':'No '+result.kind+' found.';
+      }catch(error){if(generation===slack.generation){slack.items=[];slack.next=null;slack.status=error.message||'Slack network error. Refresh to retry.';}}
+      finally{if(generation===slack.generation){slack.busy=false;render(hud.snapshot());}}
+    };
     const render = (state) => {
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube');
-      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app');
+      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack');
       outlet.replaceChildren();
       const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
+      if(state.screen==='slack'){
+        if(!slack.initialized){slack.initialized=true;queueMicrotask(()=>void readSlack());}
+        outlet.append(make('h1','detail-title','SLACK'),make('p','status',slack.status));
+        const action=(label,run)=>{const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.addEventListener('click',run);outlet.append(button);return button;};
+        if(slack.kind==='channels'){
+          for(const item of slack.items)action('# '+item.title,()=>void readSlack(item.selection));
+        }else{
+          const reader=make('article','google-viewer','');
+          reader.tabIndex=0;reader.dataset.appFocus='true';reader.setAttribute('aria-label','Slack messages');
+          reader.style.cssText='max-height:45vh;overflow:auto;white-space:pre-wrap;font-size:22px;line-height:1.4';
+          for(const item of slack.items)reader.append(make('p','',item.text));
+          outlet.append(reader);
+        }
+        if(slack.next)action('MORE '+slack.kind.toUpperCase(),()=>void readSlack(slack.next));
+        const refresh=action('REFRESH',()=>void readSlack(slack.selected));refresh.disabled=slack.busy;
+        action(slack.kind==='messages'?'BACK TO CHANNELS':'BACK TO MEDIA',()=>{if(slack.kind==='messages')void readSlack();else hud.back();});
+        action('MAIN MENU',()=>{hud.back();hud.back();});
+        queueMicrotask(()=>{const first=outlet.querySelector('[data-app-focus]');first?.focus();});
+        return;
+      }
       if (state.screen === 'welcome') {
         outlet.append(make('p', 'eyebrow', 'META RAY-BAN DISPLAY WEB APP'), make('h1', 'hero', 'JARVIS ONLINE'), make('p', 'copy', 'Standalone HUD ready. No private server connection is required for this hardware test.'), make('p', 'status', 'SYSTEM CONNECTION: STANDALONE · PRIVATE BACKEND DISABLED'));
         const begin = make('button', 'action', 'OPEN JARVIS MENU'); begin.type = 'button'; begin.addEventListener('click', () => hud.select()); outlet.append(begin); begin.focus();
@@ -1578,6 +1618,7 @@
     };
     hud = createHud({ render });
     document.addEventListener?.('jarvis-session-locked', () => {
+      slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;
       deviceAppsReady = false;
       chatRequestGeneration += 1; chatBusy = false; lastChatTransport = { category: 'none', status: null }; conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); pendingChatMessage = ''; retryChatMessage = ''; lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; visibleConversation = 'glm';
     });
