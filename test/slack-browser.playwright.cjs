@@ -18,10 +18,11 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
         await route.fulfill({body,contentType:({'.js':'text/javascript','.css':'text/css','.html':'text/html','.json':'application/json'})[extname(path)]||'application/octet-stream'});
       }catch{await route.fulfill({status:404,body:''});}
     });
-    let handoffs=0,reads=0;
+    let handoffs=0,reads=0,channelReads=0;
     await page.route('https://jarvis-auth-staging.hlao-xiong.workers.dev/v1/connect/slack-read/handoff',route=>{handoffs++;return route.fulfill({status:201,headers:{'access-control-allow-origin':origin,'access-control-allow-credentials':'true'},json:{handoff:'synthetic-one-use'}});});
     await page.route('https://jarvis-connect-staging.hlao-xiong.workers.dev/v1/device/slack/read',route=>{
       reads++;const input=route.request().postDataJSON();
+      if(!input.selection&&++channelReads>1)return route.fulfill({status:429,headers:{'access-control-allow-origin':origin},json:{code:'PROVIDER_LOCAL_LIMIT'}});
       return route.fulfill({headers:{'access-control-allow-origin':origin},json:input.selection?{kind:'messages',items:Array.from({length:15},(_,i)=>({text:'Visible read-only message '+i+' '+('long content '.repeat(20))})),next:null}:{kind:'channels',items:Array.from({length:15},(_,i)=>({title:i===0?'general':'channel-'+i,selection:'a'.repeat(43)})),next:null}});
     });
     await page.goto(origin,{waitUntil:'networkidle'});
@@ -44,7 +45,7 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
     await page.getByRole('button',{name:'# general',exact:true}).waitFor();
     await page.keyboard.press('Escape');
     await page.locator('[data-media-app="slack"]').waitFor();
-    assert.equal(handoffs,reads);assert.ok(reads>=4);assert.deepEqual(errors,[]);
+    assert.equal(handoffs,reads);assert.equal(channelReads,1,'Back reuses the current approved collection rather than hitting the provider quota');assert.ok(reads>=3);assert.deepEqual(errors,[]);
     console.log('Slack visible channels, messages, scrolling, refresh and Back passed.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

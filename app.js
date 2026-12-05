@@ -1201,7 +1201,7 @@
       } finally { view.busy = false; render(hud.snapshot()); }
     };
     const loadGoogleBrowser = (appId) => { const view = googleAppViews[appId]; if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), false); };
-    const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0};
+    const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0,channels:null};
     const readSlack=async(selection=null)=>{
       if(slack.busy)return;
       const generation=++slack.generation;slack.busy=true;slack.status='Loading Slack…';render(hud.snapshot());
@@ -1216,6 +1216,7 @@
         if(!response.ok)throw Error(result.code==='PROVIDER_LOCAL_LIMIT'||result.code==='PROVIDER_RATE_LIMITED'?'Slack is rate limited. Wait one minute and refresh.':result.code==='PROVIDER_NOT_CONNECTED'?'Connect Slack from your phone.':'Slack read unavailable. Code: '+(result.code||'NETWORK'));
         if(!['channels','messages'].includes(result.kind)||!Array.isArray(result.items))throw Error('Slack response is unavailable.');
         slack.kind=result.kind;slack.items=result.items;slack.next=result.next;slack.selected=selection;
+        if(result.kind==='channels')slack.channels={items:result.items,next:result.next,selection,expiresAt:Date.now()+600000};
         slack.status=result.items.length?'Read-only':'No '+result.kind+' found.';
       }catch(error){if(generation===slack.generation){slack.items=[];slack.next=null;slack.status=error.message||'Slack network error. Refresh to retry.';}}
       finally{if(generation===slack.generation){slack.busy=false;render(hud.snapshot());}}
@@ -1240,7 +1241,15 @@
         }
         if(slack.next)action('MORE '+slack.kind.toUpperCase(),()=>void readSlack(slack.next));
         const refresh=action('REFRESH',()=>void readSlack(slack.selected));refresh.disabled=slack.busy;
-        action(slack.kind==='messages'?'BACK TO CHANNELS':'BACK TO MEDIA',()=>{if(slack.kind==='messages')void readSlack();else hud.back();});
+        action(slack.kind==='messages'?'BACK TO CHANNELS':'BACK TO MEDIA',()=>{
+          if(slack.kind!=='messages'){hud.back();return;}
+          // Back must not consume another provider read or hit the channel
+          // quota. Reuse only this unlocked document's bounded collection.
+          if(slack.channels?.expiresAt>Date.now()){
+            slack.generation++;slack.busy=false;slack.kind='channels';slack.items=slack.channels.items;
+            slack.next=slack.channels.next;slack.selected=slack.channels.selection;slack.status='Read-only';render(hud.snapshot());
+          }else void readSlack();
+        });
         action('MAIN MENU',()=>{hud.back();hud.back();});
         queueMicrotask(()=>{const first=outlet.querySelector('[data-app-focus]');first?.focus();});
         return;
@@ -1618,7 +1627,7 @@
     };
     hud = createHud({ render });
     document.addEventListener?.('jarvis-session-locked', () => {
-      slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;
+      slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;
       deviceAppsReady = false;
       chatRequestGeneration += 1; chatBusy = false; lastChatTransport = { category: 'none', status: null }; conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); pendingChatMessage = ''; retryChatMessage = ''; lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; visibleConversation = 'glm';
     });
