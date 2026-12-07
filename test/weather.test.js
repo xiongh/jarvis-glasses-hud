@@ -56,3 +56,13 @@ test('Suggestion groups label each date once and retain supported upcoming advic
   assert.ok(groups.flatMap(g=>g.tips).every(t=>!/TODAY|DAY1|12\/7|12\/8/.test(t)));
   assert.equal(groups.flatMap(g=>g.tips).filter(t=>t.includes('Snow indicated')).length,1);
 });
+
+test('Today-only presentation excludes upcoming hazards without changing forecast inputs or AI answers',()=>{
+  const {report,days}=suggestionFixture();days[1].low=-5;days[2].storm=true;
+  const before=JSON.stringify({report,days}),tips=weather.todaySuggestions(report,days,suggestionNow);
+  assert.ok(tips.length>=3&&tips.length<=5);assert.match(tips.join(' '),/Snow indicated/);
+  assert.doesNotMatch(tips.join(' '),/Extreme cold|Thunderstorms|DAY1|TODAY|12\/7/);
+  assert.equal(JSON.stringify({report,days}),before);assert.match(weather.reply(report,'Will it snow tomorrow?'),/Snow appears/);
+  assert.equal(weather.fullDate('2026-12-07'),'Monday, December 7, 2026');
+  assert.equal(weather.fullDate('2026-01-01'),'Thursday, January 1, 2026');
+});

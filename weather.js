@@ -119,31 +119,46 @@
     }
     return groups;
   }
+  const fullDate=iso=>new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',timeZone:'UTC'}).format(new Date(iso+'T12:00:00Z'));
+  function todaySuggestions(report,days=forecastDays(report),now=Date.now()){
+    return suggestionItems(report,days.slice(0,1),now).map(tip=>tip.text);
+  }
   function render(document,outlet,report){
     const make=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node;};
     const reader=make('article','');reader.className='google-viewer weather-reader';reader.tabIndex=0;reader.dataset.appFocus='true';reader.setAttribute('aria-label','Weather details');
-    const current=make('header','');current.className='weather-current';
+    const current=make('section','');current.className='weather-current';current.setAttribute('aria-label',"Today's Weather");
     const days=forecastDays(report),today=days[0];
-    current.append(make('h2',report.location),make('h3',`${value(report.temperature,'°F')} · ${report.description}`),make('p',`${icon(report.id)} Feels ${value(report.feelsLike,'°F')} · Humidity ${value(report.humidity,'%')} · Wind ${value(report.windMph,' MPH')}`),make('p',`Next 3h precip ${probability(report.precipitationProbability)} · Sunrise ${clock(report.sunrise,report.timezoneOffset)} · Sunset ${clock(report.sunset,report.timezoneOffset)}`));
-    current.append(make('p',`Today sampled Hi ${value(today.high,'°')} / Lo ${value(today.low,'°')} · ${today.sampleCount?`PARTIAL · ${today.sampleCount} samples · ${today.description} · Precip peak ${probability(today.pop)}`:'Forecast samples unavailable'}${finite(today.windMph)?` · Forecast wind ${value(today.windMph,' MPH')}`:''}`));reader.append(current);
-    reader.append(make('h3','4-DAY FORECAST'));
+    const header=make('header','');header.className='weather-current-header';
+    const glyph=make('span',icon(report.id));glyph.className='weather-current-icon';glyph.setAttribute('aria-hidden','true');
+    const dayLabel=make('p',fullDate(today.date));dayLabel.className='weather-date';
+    const temperature=make('p',value(report.temperature,'°F'));temperature.className='weather-temperature';
+    const conditions=make('p',report.description||'Conditions unavailable');conditions.className='weather-condition';
+    header.append(make('h2',report.location||'Location unavailable'),dayLabel,glyph,temperature,conditions);current.append(header);
+    const metrics=make('dl','');metrics.className='weather-metrics';
+    const metric=(parent,label,text)=>{const pair=make('div','');pair.append(make('dt',label),make('dd',text));parent.append(pair);};
+    metric(metrics,'◌ Feels like',value(report.feelsLike,'°F'));
+    metric(metrics,'↕ Sampled hi / lo',`${value(today.high,'°')} / ${value(today.low,'°')}`);
+    metric(metrics,'◌ Humidity',value(report.humidity,'%'));metric(metrics,'≋ Wind',value(report.windMph,' MPH'));
+    metric(metrics,'☂ Precip · next 3h',probability(report.precipitationProbability));metric(metrics,'☂ Precip · today peak',probability(today.pop));
+    current.append(metrics);
+    const coverage=make('p',today.sampleCount?`PARTIAL · ${today.sampleCount} forecast samples · ${today.description}`:'Forecast samples unavailable');coverage.className='weather-coverage';current.append(coverage);
+    if(finite(today.windMph)){const wind=make('p',`Forecast wind peak ${value(today.windMph,' MPH')}`);wind.className='weather-coverage';current.append(wind);}
+    const sun=make('dl','');sun.className='weather-sun';metric(sun,'↗ Sunrise',clock(report.sunrise,report.timezoneOffset));metric(sun,'↘ Sunset',clock(report.sunset,report.timezoneOffset));current.append(sun);reader.append(current);
+    const forecast=make('section','');forecast.className='weather-forecast';forecast.setAttribute('aria-label','Four-Day Forecast');forecast.append(make('h3','4-DAY FORECAST'));
+    const accuracy=make('p','Sampled °F · peak 3h precip · PARTIAL = incomplete day');accuracy.className='weather-coverage';forecast.append(accuracy);
     const columns=make('div','');columns.className='weather-days';columns.setAttribute('role','group');columns.setAttribute('aria-label','Four-day forecast');
     for(const day of days.slice(1)){
       const card=make('section','');card.className='weather-day';card.tabIndex=0;card.dataset.weatherDay=day.date;card.setAttribute('aria-label',`${day.day} ${day.dateLabel} forecast`);
-      card.append(make('h4',`${day.day} ${day.dateLabel}`));
+      card.append(make('h4',day.day),make('p',day.dateLabel));
       const badge=make('p',day.sampleCount?`${day.partial?'PARTIAL · ':''}${day.sampleCount} samples`:'NO SAMPLES');badge.className='weather-day-coverage';card.append(badge);
-      const glyph=make('span',icon(day.id));glyph.className='weather-day-icon';glyph.setAttribute('aria-hidden','true');const description=make('p',day.description);description.className='weather-day-condition';card.append(glyph,make('p',`Hi ${value(day.high,'°')} / Lo ${value(day.low,'°')}`),description,make('p',`Precip peak ${probability(day.pop)}`));if(finite(day.windMph))card.append(make('p',`Wind ${value(day.windMph,' MPH')}`));columns.append(card);
+      const glyph=make('span',icon(day.id));glyph.className='weather-day-icon';glyph.setAttribute('role','img');glyph.setAttribute('aria-label',day.description);card.append(glyph,make('p',`Hi ${value(day.high,'°')}`),make('p',`Lo ${value(day.low,'°')}`),make('p',`Precip ${probability(day.pop)}`));columns.append(card);
     }
-    reader.append(columns);
-    const bullets=(lines,className)=>{const list=make('ul','');list.className=className;for(const line of lines)list.append(make('li',line));reader.append(list);};
-    bullets(['Hi / Lo: sampled temperatures, not full-day extremes. PARTIAL: incomplete day.','Precip %: highest 3-hour sample; any precipitation, not a rain / snow probability.','3-hour samples · ≈5 days · provider UTC offset; DST may differ.'],'weather-limits');
-    reader.append(make('h3','JARVIS SUGGESTIONS'));
+    forecast.append(columns);reader.append(forecast);
     const section=make('section','');section.className='weather-suggestions';
-    const groups=suggestionGroups(report,days);
-    if(!groups.some(group=>group.date===today.date))section.append(make('h4',`${today.day} ${today.dateLabel}`),make('p','Not enough weather detail for recommendations.'));
-    for(const group of groups){section.append(make('h4',group.heading));const list=make('ul','');list.className='weather-summary';for(const tip of group.tips)list.append(make('li',tip));section.append(list);}
+    section.append(make('h3',"TODAY'S JARVIS SUGGESTIONS"),make('p',fullDate(today.date)));
+    const tips=todaySuggestions(report,days);if(tips.length){const list=make('ul','');list.className='weather-summary';for(const tip of tips)list.append(make('li',tip));section.append(list);}else section.append(make('p','Not enough weather detail for recommendations.'));
     reader.append(section);
     outlet.append(reader,attribution(document));return reader;
   }
-  return {intent,query,reply,clock,icon,forecastDays,forecastSummary,suggestions,suggestionGroups,createClient,errorText,render,attribution};
+  return {intent,query,reply,clock,icon,forecastDays,forecastSummary,suggestions,suggestionGroups,todaySuggestions,fullDate,createClient,errorText,render,attribution};
 });
