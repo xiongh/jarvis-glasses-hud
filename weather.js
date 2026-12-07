@@ -7,7 +7,7 @@
   const probability=n=>typeof n==='number'?Math.round(n*100)+'%':'Not available';
   const clock=(seconds,offset=0)=>{if(!Number.isFinite(seconds))return 'Not available';const d=new Date((seconds+offset)*1000),h=d.getUTCHours();return `${h%12||12}:${String(d.getUTCMinutes()).padStart(2,'0')} ${h<12?'AM':'PM'}`;};
   const date=(seconds,offset=0)=>new Date((seconds+offset)*1000).toISOString().slice(0,10);
-  const icon=id=>id>=600&&id<700?'❄':id>=500&&id<600?'☂':id>=200&&id<400?'ϟ':id===800?'☀':'☁';
+  const icon=id=>!Number.isFinite(id)?'?':id>=600&&id<700?'❄':id>=300&&id<600?'☂':id>=200&&id<300?'ϟ':id===800?'☀':'☁';
   function intent(text){return typeof text==='string'&&text.length<=1000&&!/\b(write|code|poem|story|pretend|imagine)\b/i.test(text)&&(/\b(weather|forecast)\b/i.test(text)||/\b(temperature|rain|snow)\b/i.test(text)&&/\b(what|will|is|does|how|today|tomorrow|tonight|weekend)\b/i.test(text));}
   function query(text){const match=text.match(/\bin\s+(.+?)(?:[?!]|$)/i);if(!match)return undefined;const q=match[1].replace(/\s+(?:today|tomorrow|tonight|this weekend|right now)\b.*$/i,'').trim();return q||undefined;}
   function reply(report,question){
@@ -52,5 +52,5 @@
     if(!report.intervals.length)reader.append(make('p','Forecast unavailable. Current conditions remain available.'));
     reader.append(make('p',report.limitations));outlet.append(reader,attribution(document));return reader;
   }
-  return {intent,query,reply,clock,createClient,errorText,render,attribution};
+  return {intent,query,reply,clock,icon,createClient,errorText,render,attribution};
 });
