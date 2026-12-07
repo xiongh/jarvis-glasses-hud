@@ -40,17 +40,62 @@
     }};
   }
   function attribution(document){const a=document.createElement('a');a.href='https://openweathermap.org';a.target='_blank';a.rel='noopener noreferrer';a.className='weather-attribution';a.dataset.appFocus='true';const img=document.createElement('img');img.src='./openweather-logo.png';img.alt='OpenWeather';img.width=100;img.height=43;a.append(img,document.createTextNode('Weather data provided by OpenWeather'));return a;}
+  const finite=n=>typeof n==='number'&&Number.isFinite(n);
+  function forecastDays(report,now=Date.now()){
+    const offset=finite(report.timezoneOffset)?report.timezoneOffset:0,today=date(now/1000,offset),start=Date.parse(today+'T00:00:00Z');
+    const samples=(report.intervals||[]).slice(0,40).filter(x=>finite(x.time));
+    return Array.from({length:5},(_,index)=>{
+      const iso=new Date(start+index*86400000).toISOString().slice(0,10),daySamples=samples.filter(x=>date(x.time,offset)===iso);
+      const saved=(report.days||[]).find(x=>x.date===iso),conditions=new Map();
+      for(const sample of daySamples){const key=sample.id??sample.description;const condition=conditions.get(key)||{id:sample.id,description:sample.description,count:0};condition.count++;conditions.set(key,condition);}
+      const common=[...conditions.values()].sort((a,b)=>b.count-a.count)[0];
+      const lows=daySamples.map(x=>finite(x.low)?x.low:x.temperature).filter(finite),highs=daySamples.map(x=>finite(x.high)?x.high:x.temperature).filter(finite);
+      const pops=daySamples.map(x=>x.pop).filter(x=>finite(x)&&x>=0&&x<=1),winds=daySamples.map(x=>x.windMph).filter(x=>finite(x)&&x>=0);
+      const count=new Set(daySamples.map(x=>x.time)).size||(Number.isInteger(saved?.samples)?saved.samples:0);
+      const d=new Date(start+index*86400000);
+      return {date:iso,day:index===0?'TODAY':['SUN','MON','TUE','WED','THU','FRI','SAT'][d.getUTCDay()],dateLabel:`${d.getUTCMonth()+1}/${d.getUTCDate()}`,sampleCount:count,partial:index===0||count<8,
+        low:lows.length?Math.min(...lows):finite(saved?.low)?saved.low:null,high:highs.length?Math.max(...highs):finite(saved?.high)?saved.high:null,
+        pop:pops.length?Math.max(...pops):finite(saved?.pop)&&saved.pop>=0&&saved.pop<=1?saved.pop:null,
+        // Current wind is never substituted for a missing forecast wind field.
+        windMph:winds.length?Math.max(...winds):finite(saved?.windMph)&&saved.windMph>=0?saved.windMph:null,
+        id:common?.id??null,description:common?.description||saved?.description||'Forecast unavailable',
+        snow:daySamples.some(x=>x.snow>0||x.id>=600&&x.id<700),rain:daySamples.some(x=>x.rain>0||x.id>=300&&x.id<600)};
+    });
+  }
+  function forecastSummary(days){
+    const available=days.filter(d=>d.sampleCount>0),out=[];
+    if(!available.length)return ['Forecast samples unavailable. Current conditions only.'];
+    const wet=available.filter(d=>finite(d.pop)).sort((a,b)=>b.pop-a.pop)[0];
+    if(wet)out.push(`Peak precipitation sample: ${probability(wet.pop)} · ${wet.day} ${wet.dateLabel}.`);
+    for(const [field,label] of [['snow','Snow'],['rain','Rain / drizzle']]){const matches=available.filter(d=>d[field]);if(matches.length)out.push(`${label} indicated in samples: ${matches.map(d=>d.day+' '+d.dateLabel).join(', ')}.`);}
+    let change=null;for(let i=0;i<available.length;i++)for(let j=i+1;j<available.length;j++){const before=available[i],after=available[j];if(!finite(before.high)||!finite(after.high))continue;const delta=after.high-before.high;if(Math.abs(delta)>=10&&(!change||Math.abs(delta)>Math.abs(change.delta)))change={before,after,delta};}
+    if(change)out.push(`Sampled highs ${change.delta>0?'rise':'drop'} ${value(Math.abs(change.delta),'°F')}: ${change.before.day} → ${change.after.day}.`);
+    const windy=available.filter(d=>finite(d.windMph)&&d.windMph>=20);if(windy.length)out.push(`Strong wind samples (20+ MPH): ${windy.map(d=>d.day+' '+d.dateLabel).join(', ')}.`);
+    if(out.length===0)out.push('No precipitation or wind detail supplied for these forecast samples.');
+    return out;
+  }
   function render(document,outlet,report){
     const make=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node;};
     const reader=make('article','');reader.className='google-viewer weather-reader';reader.tabIndex=0;reader.dataset.appFocus='true';reader.setAttribute('aria-label','Weather details');
-    reader.append(make('h2',`${icon(report.id)} ${report.location}`),make('h3',`${value(report.temperature,'°F')} · ${report.description}`));
-    for(const line of [`Feels like ${value(report.feelsLike,'°F')}`,`Humidity ${value(report.humidity,'%')} · Wind ${value(report.windMph,' MPH')}`,`Next 3-hour precipitation probability: ${probability(report.precipitationProbability)}`,`Sunrise ${clock(report.sunrise,report.timezoneOffset)} · Sunset ${clock(report.sunset,report.timezoneOffset)}`,`Last updated ${date(report.updatedAt/1000,report.timezoneOffset)} ${clock(report.updatedAt/1000,report.timezoneOffset)} local${report.cached?' · cached':''}`])reader.append(make('p',line));
-    reader.append(make('h3','FIVE-DAY SAMPLED SUMMARY'));
-    for(const d of report.days)reader.append(make('p',`${d.date} · ${value(d.low,'°F')}–${value(d.high,'°F')} · precipitation up to ${probability(d.pop)} · ${d.samples} samples · ${d.description}`));
+    const current=make('header','');current.className='weather-current';
+    current.append(make('h2',report.location),make('h3',`${value(report.temperature,'°F')} · ${report.description}`),make('p',`${icon(report.id)} Feels ${value(report.feelsLike,'°F')} · Humidity ${value(report.humidity,'%')} · Wind ${value(report.windMph,' MPH')}`),make('p',`Next 3h precip ${probability(report.precipitationProbability)} · Sunrise ${clock(report.sunrise,report.timezoneOffset)} · Sunset ${clock(report.sunset,report.timezoneOffset)}`));reader.append(current);
+    reader.append(make('h3','FIVE-DAY SAMPLED FORECAST'));
+    const days=forecastDays(report),columns=make('div','');columns.className='weather-days';columns.setAttribute('role','group');columns.setAttribute('aria-label','Five-day forecast');
+    for(const day of days){
+      const card=make('section','');card.className='weather-day';card.tabIndex=0;card.dataset.weatherDay=day.date;card.setAttribute('aria-label',`${day.day} ${day.dateLabel} forecast`);
+      card.append(make('h4',`${day.day} ${day.dateLabel}`));
+      const badge=make('p',day.sampleCount?`${day.partial?'PARTIAL · ':''}${day.sampleCount} samples`:'NO SAMPLES');badge.className='weather-day-coverage';card.append(badge);
+      const glyph=make('span',icon(day.id));glyph.className='weather-day-icon';glyph.setAttribute('aria-hidden','true');const description=make('p',day.description);description.className='weather-day-condition';card.append(glyph,make('p',`Hi ${value(day.high,'°')} / Lo ${value(day.low,'°')}`),description,make('p',`Precip peak ${probability(day.pop)}`),make('p',`Wind ${day.windMph===null?'N/A':value(day.windMph,' MPH')}`));columns.append(card);
+    }
+    reader.append(columns);const help=make('p','Left / Right: days · Up / Down: scroll · Continue past an edge to exit');help.className='weather-help';reader.append(help,make('h3','WEATHER OUTLOOK'));
+    const bullets=(lines,className)=>{const list=make('ul','');list.className=className;for(const line of lines)list.append(make('li',line));reader.append(list);};
+    bullets(forecastSummary(days),'weather-summary');
+    bullets(['Hi / Lo: sampled temperatures, not full-day extremes. PARTIAL: incomplete day.','Precip %: highest 3-hour sample; any precipitation, not a rain / snow probability.',...(days.some(d=>d.windMph===null)?['Wind N/A: forecast wind not supplied.']:[]),'3-hour samples · ≈5 days · provider UTC offset; DST may differ.'],'weather-limits');
+    reader.append(make('p',`Updated ${clock(report.updatedAt/1000,report.timezoneOffset)} local${report.cached?' · cached':''}`));
     reader.append(make('h3','THREE-HOUR FORECAST'));
     for(const x of report.intervals)reader.append(make('p',`${date(x.time,report.timezoneOffset)} ${clock(x.time,report.timezoneOffset)} · ${value(x.temperature,'°F')} · ${x.description} · precipitation ${probability(x.pop)}`));
     if(!report.intervals.length)reader.append(make('p','Forecast unavailable. Current conditions remain available.'));
-    reader.append(make('p',report.limitations));outlet.append(reader,attribution(document));return reader;
+    outlet.append(reader,attribution(document));return reader;
   }
-  return {intent,query,reply,clock,icon,createClient,errorText,render,attribution};
+  return {intent,query,reply,clock,icon,forecastDays,forecastSummary,createClient,errorText,render,attribution};
 });

@@ -732,6 +732,13 @@
       return true;
     }
     if (reader && ['ArrowLeft', 'ArrowRight'].includes(key)) {
+      if(reader.matches?.('.weather-reader')){
+        event.preventDefault();const days=[...reader.querySelectorAll('[data-weather-day]')],direction=key==='ArrowLeft'?-1:1;
+        const current=days.indexOf(document.activeElement),next=current+direction;
+        if(next>=0&&next<days.length){days[next].focus({preventScroll:true});days[next].scrollIntoView({block:'nearest',inline:'nearest'});}
+        else leaveReader(direction);
+        return true;
+      }
       const sheet = reader.matches?.('.google-sheet-grid') ? reader : reader.querySelector?.('.google-sheet-grid');
       if (sheet && sheet.scrollWidth > sheet.clientWidth) {
         event.preventDefault();
@@ -1248,14 +1255,16 @@
     const render = (state) => {
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube');
       outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather');
+      outlet.classList?.toggle('weather-mode',state.screen==='weather');
       outlet.replaceChildren();
       const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
       if(state.screen==='weather'){
         if(!weather.initialized){weather.initialized=true;queueMicrotask(()=>void readWeather());}
-        outlet.append(make('h1','detail-title','WEATHER'),make('p','status',weather.status));
+        outlet.append(make('h1','detail-title weather-title','WEATHER'),make('p','status weather-status',weather.status));
         if(weather.report)weatherApi.render(document,outlet,weather.report);
         else if(weatherApi)outlet.append(weatherApi.attribution(document));
-        for(const [label,run] of [['REFRESH',()=>void readWeather()],['BACK TO MEDIA',()=>hud.leaveWeather('media')],['MAIN MENU',()=>hud.leaveWeather('menu')]]){const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.disabled=label==='REFRESH'&&weather.busy;button.addEventListener('click',run);outlet.append(button);}
+        const controls=make('div','weather-actions','');
+        for(const [label,run] of [['REFRESH',()=>void readWeather()],['BACK TO MEDIA',()=>hud.leaveWeather('media')],['MAIN MENU',()=>hud.leaveWeather('menu')]]){const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.disabled=label==='REFRESH'&&weather.busy;button.addEventListener('click',run);controls.append(button);}outlet.append(controls);
         return;
       }
       if(state.screen==='slack'){

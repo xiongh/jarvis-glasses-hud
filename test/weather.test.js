@@ -11,3 +11,13 @@ test('Weather client deduplicates requests and never sends credentials to Connec
   const first=client.read(),duplicate=client.read();assert.equal(first,duplicate);release();await first;assert.equal(calls,2);
   unlocked=false;await assert.rejects(client.read(),/LOCKED/);unlocked=true;const late=client.read();client.clear();await assert.rejects(late,/LOCKED/);
 });
+test('Five calendar columns start today in provider time even when the cached report predates midnight',()=>{
+  const now=Date.parse('2026-12-08T06:05:00Z'),offset=-21600;
+  const model={updatedAt:now-600000,timezoneOffset:offset,windMph:80,days:[],intervals:[{time:Date.parse('2026-12-08T09:00Z')/1000,temperature:25,low:24,high:26,pop:.6,id:600,description:'snow'},{time:Date.parse('2026-12-08T12:00Z')/1000,temperature:30,low:20,high:31,pop:.2,id:800,description:'clear sky'}]};
+  const days=weather.forecastDays(model,now);assert.deepEqual(days.map(d=>d.date),['2026-12-08','2026-12-09','2026-12-10','2026-12-11','2026-12-12']);assert.equal(days[0].day,'TODAY');assert.equal(days[0].low,20);assert.equal(days[0].high,31);assert.equal(days[0].pop,.6);assert.equal(days[0].partial,true);assert.equal(days[0].windMph,null,'current wind is never copied into daily forecasts');assert.equal(days[1].sampleCount,0);assert.equal(days[1].high,null);
+});
+test('Weather outlook highlights only actual precipitation, snow, temperature and supplied wind samples',()=>{
+  const days=[{day:'TODAY',dateLabel:'12/7',sampleCount:4,high:40,pop:.2,snow:false,rain:true,windMph:null},{day:'TUE',dateLabel:'12/8',sampleCount:8,high:20,pop:.8,snow:true,rain:false,windMph:25}];
+  const bullets=weather.forecastSummary(days);assert.ok(bullets.some(s=>s.includes('80%')));assert.ok(bullets.some(s=>s.startsWith('Snow indicated')));assert.ok(bullets.some(s=>s.includes('drop 20°F')));assert.ok(bullets.some(s=>s.includes('Strong wind')));assert.ok(bullets.every(s=>!s.includes('snow probability')));assert.deepEqual(weather.forecastSummary([]),['Forecast samples unavailable. Current conditions only.']);
+  assert.ok(weather.forecastSummary([40,37,34,31,28].map((high,i)=>({day:String(i),sampleCount:8,high}))).some(s=>s.includes('drop 12°F')),'gradual five-day changes are not lost');
+});
