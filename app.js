@@ -1205,7 +1205,7 @@
       } finally { view.busy = false; render(hud.snapshot()); }
     };
     const loadGoogleBrowser = (appId) => { const view = googleAppViews[appId]; if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), false); };
-    const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0,channels:null,cooldownUntil:0};
+    const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0,channels:null,cooldownUntil:0,showOtherChannels:false};
     const readSlack=async(selection=null,kind=slack.kind)=>{
       if(slack.busy)return;
       if(slack.cooldownUntil>Date.now()){slack.status=`Slack cooldown: wait ${Math.ceil((slack.cooldownUntil-Date.now())/1000)} seconds, then Refresh.`;render(hud.snapshot());return;}
@@ -1244,9 +1244,22 @@
         outlet.append(make('h1','detail-title','SLACK'),make('p','status',slack.status));
         const action=(label,run)=>{const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.addEventListener('click',run);outlet.append(button);return button;};
         if(slack.kind==='channels'){
-          for(const item of slack.items)action('# '+item.title+(item.isMember===false?' · BOT NOT IN CHANNEL':''),()=>void readSlack(item.selection,'messages'));
+          const joined=slack.items.filter(item=>item.isMember!==false),other=slack.items.filter(item=>item.isMember===false);
+          if(joined.length)outlet.append(make('h2','copy','JOINED / AVAILABLE CHANNELS'));
+          for(const item of joined)action('# '+item.title,()=>void readSlack(item.selection,'messages'));
+          if(other.length){
+            const toggle=action(`OTHER PUBLIC CHANNELS (${other.length})`,()=>{
+              slack.showOtherChannels=!slack.showOtherChannels;render(hud.snapshot());
+              queueMicrotask(()=>outlet.querySelector('[data-slack-other]')?.focus());
+            });
+            toggle.dataset.slackOther='true';toggle.setAttribute('aria-expanded',String(slack.showOtherChannels));
+            if(slack.showOtherChannels){
+              outlet.append(make('p','copy','Distinct public channels the bot has not joined. These are retained separately from your readable channels.'));
+              for(const item of other)action('# '+item.title+' · BOT NOT IN CHANNEL',()=>void readSlack(item.selection,'messages'));
+            }
+          }
         }else{
-          const reader=make('article','google-viewer','');
+          const reader=make('article','google-viewer slack-message-reader','');
           reader.tabIndex=0;reader.dataset.appFocus='true';reader.setAttribute('aria-label','Slack messages');
           reader.style.cssText='max-height:45vh;overflow:auto;white-space:pre-wrap;font-size:22px;line-height:1.4';
           for(const item of slack.items)reader.append(make('p','',item.text));
@@ -1640,7 +1653,7 @@
     };
     hud = createHud({ render });
     document.addEventListener?.('jarvis-session-locked', () => {
-      slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;slack.cooldownUntil=0;
+      slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;slack.cooldownUntil=0;slack.showOtherChannels=false;
       deviceAppsReady = false;
       chatRequestGeneration += 1; chatBusy = false; lastChatTransport = { category: 'none', status: null }; conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); pendingChatMessage = ''; retryChatMessage = ''; lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; visibleConversation = 'glm';
     });

@@ -38,7 +38,8 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
     await page.locator('[data-media-app="slack"]').click();
     await page.getByRole('button',{name:'# general',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'# Team4X',exact:true}).count(),2,'same-ID duplicate removed, distinct same-name channels retained');
-    for(let i=0;i<14;i++)await page.keyboard.press('ArrowDown');
+    assert.equal(await page.getByRole('button',{name:'# channel-3 · BOT NOT IN CHANNEL',exact:true}).count(),0,'non-member records are separately discoverable, not mixed with joined channels');
+    for(let i=0;i<13;i++)await page.keyboard.press('ArrowDown');
     const last=page.getByRole('button',{name:'# channel-14',exact:true});
     assert.equal(await last.evaluate(node=>node===document.activeElement),true);
     assert.ok(await last.evaluate(node=>{const r=node.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}),'last channel scrolls into the glasses viewport');
@@ -46,10 +47,19 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
     const reader=page.getByRole('article',{name:'Slack messages'});
     await page.getByText(/^Visible read-only message 14/).waitFor();assert.match(await reader.innerText(),/Visible read-only message 14/);
     await reader.focus();await page.keyboard.press('ArrowDown');
+    const colors=await reader.evaluate(node=>({background:getComputedStyle(node).backgroundColor,color:getComputedStyle(node).color,outline:getComputedStyle(node).outlineWidth}));
+    assert.equal(colors.background,'rgba(0, 0, 0, 0)');assert.equal(colors.color,'rgb(234, 255, 241)');assert.equal(colors.outline,'2px');
+    assert.notEqual(await page.evaluate(()=>{const node=document.createElement('article');node.className='google-viewer';document.body.append(node);const color=getComputedStyle(node).backgroundColor;node.remove();return color;}),'rgba(0, 0, 0, 0)','Google viewer styling is unchanged');
     assert.ok(await reader.evaluate(node=>node.scrollTop>0),'Neural Band Down scrolls the message viewport');
     await page.getByRole('button',{name:'REFRESH',exact:true}).click();await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(node=>node.textContent==='REFRESH'&&!node.disabled));
     await page.getByRole('button',{name:'BACK TO CHANNELS'}).click();
     await page.getByRole('button',{name:'# general',exact:true}).waitFor();
+    for(let index=0;index<2;index++){
+      await page.getByRole('button',{name:'# Team4X',exact:true}).nth(index).click();
+      await page.getByText(/^Visible read-only message 14/).waitFor();
+      await page.getByRole('button',{name:'BACK TO CHANNELS'}).click();
+    }
+    assert.equal(new Set(historySelections).size,3,'all three joined fixture channels preserve distinct history selections');
     await page.getByRole('button',{name:'BACK TO MEDIA',exact:true}).focus();
     await page.keyboard.press('Enter');
     await page.locator('[data-media-app="slack"]').waitFor();
@@ -63,6 +73,7 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
     await page.locator('[data-media-app="slack"]').waitFor();
     await page.locator('[data-media-app="slack"]').click();
     historyFailure='membership';
+    await page.getByRole('button',{name:'OTHER PUBLIC CHANNELS (1)',exact:true}).click();
     await page.getByRole('button',{name:'# channel-3 · BOT NOT IN CHANNEL',exact:true}).click();
     await page.getByText(/The Slack bot is not in this channel/).waitFor();
     assert.match(await page.locator('.status').filter({hasText:'The Slack bot'}).innerText(),/HTTP 200.*not_in_channel/);
