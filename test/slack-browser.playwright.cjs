@@ -39,8 +39,8 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
     await page.getByRole('button',{name:'# general',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'# Team4X',exact:true}).count(),2,'same-ID duplicate removed, distinct same-name channels retained');
     assert.equal(await page.getByRole('button',{name:'# channel-3 · BOT NOT IN CHANNEL',exact:true}).count(),0,'non-member records are separately discoverable, not mixed with joined channels');
-    assert.equal(await page.getByRole('button',{name:'# channel-4',exact:true}).count(),1,'server-authorized user-token public access does not imply bot membership');
-    for(let i=0;i<13;i++)await page.keyboard.press('ArrowDown');
+    assert.equal(await page.getByRole('button',{name:'# channel-4 · PUBLIC CHANNEL',exact:true}).count(),0,'readable non-joined channels stay organized under Other public channels');
+    for(let i=0;i<12;i++)await page.keyboard.press('ArrowDown');
     const last=page.getByRole('button',{name:'# channel-14',exact:true});
     assert.equal(await last.evaluate(node=>node===document.activeElement),true);
     assert.ok(await last.evaluate(node=>{const r=node.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}),'last channel scrolls into the glasses viewport');
@@ -73,8 +73,15 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
     await page.keyboard.press('Escape');
     await page.locator('[data-media-app="slack"]').waitFor();
     await page.locator('[data-media-app="slack"]').click();
+    await page.getByRole('button',{name:'OTHER PUBLIC CHANNELS (2)',exact:true}).click();
+    const publicChannel=page.getByRole('button',{name:'# channel-4 · PUBLIC CHANNEL',exact:true});
+    await publicChannel.focus();await page.keyboard.press('Enter');
+    await page.getByText(/^Visible read-only message 14/).waitFor();
+    assert.equal(historySelections.at(-1),'4'.padStart(43,'s'),'organized non-joined user channel retains its original authorized selection');
+    await page.getByRole('button',{name:'BACK TO CHANNELS'}).click();
+    await publicChannel.waitFor();
+    assert.equal(await page.getByRole('button',{name:'OTHER PUBLIC CHANNELS (2)',exact:true}).getAttribute('aria-expanded'),'true','Back preserves expanded organization state');
     historyFailure='membership';
-    await page.getByRole('button',{name:'OTHER PUBLIC CHANNELS (1)',exact:true}).click();
     await page.getByRole('button',{name:'# channel-3 · BOT NOT IN CHANNEL',exact:true}).click();
     await page.getByText(/The Slack bot is not in this channel/).waitFor();
     assert.match(await page.locator('.status').filter({hasText:'The Slack bot'}).innerText(),/HTTP 200.*not_in_channel/);

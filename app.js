@@ -1244,8 +1244,9 @@
         outlet.append(make('h1','detail-title','SLACK'),make('p','status',slack.status));
         const action=(label,run)=>{const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.addEventListener('click',run);outlet.append(button);return button;};
         if(slack.kind==='channels'){
-          const readable=item=>typeof item.canRead==='boolean'?item.canRead:item.isMember;
-          const joined=slack.items.filter(item=>readable(item)!==false),other=slack.items.filter(item=>readable(item)===false);
+          // Membership organizes the list; it must not redefine authorization.
+          // User OAuth can read public channels that the user has not joined.
+          const joined=slack.items.filter(item=>item.isMember!==false),other=slack.items.filter(item=>item.isMember===false);
           if(joined.length)outlet.append(make('h2','copy','JOINED / AVAILABLE CHANNELS'));
           for(const item of joined)action('# '+item.title,()=>void readSlack(item.selection,'messages'));
           if(other.length){
@@ -1255,8 +1256,8 @@
             });
             toggle.dataset.slackOther='true';toggle.setAttribute('aria-expanded',String(slack.showOtherChannels));
             if(slack.showOtherChannels){
-              outlet.append(make('p','copy','Distinct public channels the bot has not joined. These are retained separately from your readable channels.'));
-              for(const item of other)action('# '+item.title+' · BOT NOT IN CHANNEL',()=>void readSlack(item.selection,'messages'));
+              outlet.append(make('p','copy','Other public channels, grouped separately by membership. User-authorized channels remain readable without a bot invitation.'));
+              for(const item of other)action('# '+item.title+(item.canRead===true?' · PUBLIC CHANNEL':' · BOT NOT IN CHANNEL'),()=>void readSlack(item.selection,'messages'));
             }
           }
         }else{
