@@ -45,3 +45,14 @@ test('Actual storm, wind, heat and pleasant measurements produce appropriate day
 test('Missing measurements do not generate invented weather advice or padded duplicate tips',()=>{
   const tips=weather.suggestions({},[{day:'TODAY',date:'2026-12-07',dateLabel:'12/7',partial:true,sampleCount:0}],suggestionNow);assert.equal(tips.length,1);assert.match(tips[0],/Forecast samples unavailable/);assert.doesNotMatch(tips[0],/warm|snow|storm|hydrated|umbrella|wind/i);
 });
+
+test('Suggestion groups label each date once and retain supported upcoming advice without repeated bullet dates',()=>{
+  const {report,days}=suggestionFixture();days[1].low=-5;
+  const groups=weather.suggestionGroups(report,days,suggestionNow);
+  assert.deepEqual(groups.map(g=>g.heading),['TODAY 12/7','DAY1 12/8']);
+  assert.equal(new Set(groups.map(g=>g.date)).size,groups.length);
+  assert.ok(groups[0].tips.some(t=>t.includes('Snow indicated')));
+  assert.ok(groups[1].tips.some(t=>t.includes('Extreme cold')));
+  assert.ok(groups.flatMap(g=>g.tips).every(t=>!/TODAY|DAY1|12\/7|12\/8/.test(t)));
+  assert.equal(groups.flatMap(g=>g.tips).filter(t=>t.includes('Snow indicated')).length,1);
+});

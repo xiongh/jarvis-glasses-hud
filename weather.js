@@ -74,10 +74,10 @@
     if(out.length===0)out.push('No precipitation or wind detail supplied for these forecast samples.');
     return out;
   }
-  function suggestions(report,days=forecastDays(report),now=Date.now()){
+  function suggestionItems(report,days=forecastDays(report),now=Date.now()){
     const candidates=[],fallback=[],today=days[0],offset=report.timezoneOffset||0;
     if(!today)return [];
-    const add=(day,index,kind,rank,glyph,text)=>candidates.push({index,kind,rank,text:`${glyph} ${day.day} ${day.dateLabel}: ${text}`});
+    const add=(day,index,kind,rank,glyph,text)=>{if(index===0||rank>=20)candidates.push({index,kind,rank,text:`${glyph} ${text}`});};
     for(const [index,day] of days.entries()){
       const current=index===0,storm=day.storm||current&&report.id>=200&&report.id<300;
       const snow=day.snow||current&&report.id>=600&&report.id<700,rain=day.rain||current&&report.id>=300&&report.id<600;
@@ -100,33 +100,50 @@
     // future changes. Extreme cold is a distinct upgrade over warm-layer advice.
     candidates.sort((a,b)=>(a.index===0?0:1)-(b.index===0?0:1)||b.rank-a.rank||a.index-b.index);
     const selected=[],seen=new Set();for(const candidate of candidates){if(seen.has(candidate.kind))continue;seen.add(candidate.kind);selected.push(candidate);if(selected.length===5)break;}
-    if(finite(report.sunset)&&date(report.sunset,offset)===today.date)fallback.push(`☀ ${today.day} ${today.dateLabel}: ${report.sunset>now/1000?`Sunset ${clock(report.sunset,offset)}—plan daylight activities before then.`:'After sunset—use visibility gear for evening walks.'}`);
-    if(today.partial||!today.sampleCount)fallback.push(`◌ ${today.day} ${today.dateLabel}: ${today.sampleCount?'Partial-day forecast':'Forecast samples unavailable'}—check conditions before a longer outing.`);
+    if(finite(report.sunset)&&date(report.sunset,offset)===today.date)fallback.push(`☀ ${report.sunset>now/1000?`Sunset ${clock(report.sunset,offset)}—plan daylight activities before then.`:'After sunset—use visibility gear for evening walks.'}`);
+    if(today.partial||!today.sampleCount)fallback.push(`◌ ${today.sampleCount?'Partial-day forecast':'Forecast samples unavailable'}—check conditions before a longer outing.`);
     for(const tip of fallback){if(selected.length>=3)break;selected.push({index:0,text:tip});}
     // Never pad missing data with invented conditions or repeat an action merely
     // to reach a count. Normal complete reports provide three to five tips.
-    return selected.sort((a,b)=>(a.index===0?0:1)-(b.index===0?0:1)).map(tip=>tip.text);
+    return selected.sort((a,b)=>a.index-b.index);
+  }
+  function suggestions(report,days=forecastDays(report),now=Date.now()){
+    return suggestionItems(report,days,now).map(tip=>`${days[tip.index].day} ${days[tip.index].dateLabel}: ${tip.text}`);
+  }
+  function suggestionGroups(report,days=forecastDays(report),now=Date.now()){
+    const groups=[];
+    for(const tip of suggestionItems(report,days,now)){
+      const day=days[tip.index];let group=groups.find(x=>x.date===day.date);
+      if(!group){group={date:day.date,heading:`${day.day} ${day.dateLabel}`,tips:[]};groups.push(group);}
+      group.tips.push(tip.text);
+    }
+    return groups;
   }
   function render(document,outlet,report){
     const make=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node;};
     const reader=make('article','');reader.className='google-viewer weather-reader';reader.tabIndex=0;reader.dataset.appFocus='true';reader.setAttribute('aria-label','Weather details');
     const current=make('header','');current.className='weather-current';
-    current.append(make('h2',report.location),make('h3',`${value(report.temperature,'°F')} · ${report.description}`),make('p',`${icon(report.id)} Feels ${value(report.feelsLike,'°F')} · Humidity ${value(report.humidity,'%')} · Wind ${value(report.windMph,' MPH')}`),make('p',`Next 3h precip ${probability(report.precipitationProbability)} · Sunrise ${clock(report.sunrise,report.timezoneOffset)} · Sunset ${clock(report.sunset,report.timezoneOffset)}`));reader.append(current);
-    reader.append(make('h3','FIVE-DAY SAMPLED FORECAST'));
-    const days=forecastDays(report),columns=make('div','');columns.className='weather-days';columns.setAttribute('role','group');columns.setAttribute('aria-label','Five-day forecast');
-    for(const day of days){
+    const days=forecastDays(report),today=days[0];
+    current.append(make('h2',report.location),make('h3',`${value(report.temperature,'°F')} · ${report.description}`),make('p',`${icon(report.id)} Feels ${value(report.feelsLike,'°F')} · Humidity ${value(report.humidity,'%')} · Wind ${value(report.windMph,' MPH')}`),make('p',`Next 3h precip ${probability(report.precipitationProbability)} · Sunrise ${clock(report.sunrise,report.timezoneOffset)} · Sunset ${clock(report.sunset,report.timezoneOffset)}`));
+    current.append(make('p',`Today sampled Hi ${value(today.high,'°')} / Lo ${value(today.low,'°')} · ${today.sampleCount?`PARTIAL · ${today.sampleCount} samples · ${today.description} · Precip peak ${probability(today.pop)}`:'Forecast samples unavailable'}${finite(today.windMph)?` · Forecast wind ${value(today.windMph,' MPH')}`:''}`));reader.append(current);
+    reader.append(make('h3','4-DAY FORECAST'));
+    const columns=make('div','');columns.className='weather-days';columns.setAttribute('role','group');columns.setAttribute('aria-label','Four-day forecast');
+    for(const day of days.slice(1)){
       const card=make('section','');card.className='weather-day';card.tabIndex=0;card.dataset.weatherDay=day.date;card.setAttribute('aria-label',`${day.day} ${day.dateLabel} forecast`);
       card.append(make('h4',`${day.day} ${day.dateLabel}`));
       const badge=make('p',day.sampleCount?`${day.partial?'PARTIAL · ':''}${day.sampleCount} samples`:'NO SAMPLES');badge.className='weather-day-coverage';card.append(badge);
       const glyph=make('span',icon(day.id));glyph.className='weather-day-icon';glyph.setAttribute('aria-hidden','true');const description=make('p',day.description);description.className='weather-day-condition';card.append(glyph,make('p',`Hi ${value(day.high,'°')} / Lo ${value(day.low,'°')}`),description,make('p',`Precip peak ${probability(day.pop)}`));if(finite(day.windMph))card.append(make('p',`Wind ${value(day.windMph,' MPH')}`));columns.append(card);
     }
-    reader.append(columns);const help=make('p','Left / Right: days · Up / Down: scroll · Continue past an edge to exit');help.className='weather-help';reader.append(help);
+    reader.append(columns);
     const bullets=(lines,className)=>{const list=make('ul','');list.className=className;for(const line of lines)list.append(make('li',line));reader.append(list);};
     bullets(['Hi / Lo: sampled temperatures, not full-day extremes. PARTIAL: incomplete day.','Precip %: highest 3-hour sample; any precipitation, not a rain / snow probability.','3-hour samples · ≈5 days · provider UTC offset; DST may differ.'],'weather-limits');
-    reader.append(make('p',`Updated ${clock(report.updatedAt/1000,report.timezoneOffset)} local${report.cached?' · cached':''}`));
     reader.append(make('h3','JARVIS SUGGESTIONS'));
-    const tips=suggestions(report,days);if(tips.length)bullets(tips,'weather-summary weather-suggestions');else reader.append(make('p','Not enough weather detail for recommendations.'));
+    const section=make('section','');section.className='weather-suggestions';
+    const groups=suggestionGroups(report,days);
+    if(!groups.some(group=>group.date===today.date))section.append(make('h4',`${today.day} ${today.dateLabel}`),make('p','Not enough weather detail for recommendations.'));
+    for(const group of groups){section.append(make('h4',group.heading));const list=make('ul','');list.className='weather-summary';for(const tip of group.tips)list.append(make('li',tip));section.append(list);}
+    reader.append(section);
     outlet.append(reader,attribution(document));return reader;
   }
-  return {intent,query,reply,clock,icon,forecastDays,forecastSummary,suggestions,createClient,errorText,render,attribution};
+  return {intent,query,reply,clock,icon,forecastDays,forecastSummary,suggestions,suggestionGroups,createClient,errorText,render,attribution};
 });
