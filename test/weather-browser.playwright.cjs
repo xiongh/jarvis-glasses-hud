@@ -1,16 +1,19 @@
 'use strict';
 const assert=require('node:assert/strict'),{readFileSync}=require('node:fs'),{join,extname}=require('node:path'),{chromium}=require('playwright');
-const origin='https://jarvis-hud-staging.hlao-xiong.workers.dev';
+const origin='https://jarvis-hud-staging.hlao-xiong.workers.dev',snapshotNow=Date.parse('2026-12-07T18:00:00Z');
 (async()=>{const browser=await chromium.launch();try{
   const page=await browser.newPage({viewport:{width:Number(process.env.WEATHER_TEST_WIDTH||600),height:Number(process.env.WEATHER_TEST_HEIGHT||600)}}),errors=[];page.on('pageerror',e=>errors.push(e.message));let reads=0,failure=false,glm=0;
+  await page.addInitScript(now=>{Date.now=()=>now;},snapshotNow);
   await page.route(origin+'/**',async route=>{const path=new URL(route.request().url()).pathname.slice(1)||'index.html';if(path.includes('..'))return route.abort();try{let body=readFileSync(join(__dirname,'..',path));if(path==='index.html')body=String(body).replace('<script src="./connectors.js"></script>','<script>window.JARVIS_AUTH_CONFIG={enabled:false};</script><script src="./connectors.js"></script>');await route.fulfill({body,contentType:({'.js':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png'})[extname(path)]||'application/json'});}catch{await route.fulfill({status:404,body:''});}});
   await page.route('https://jarvis-auth-staging.hlao-xiong.workers.dev/v1/connect/weather-read/handoff',route=>route.fulfill({status:201,headers:{'access-control-allow-origin':origin,'access-control-allow-credentials':'true'},json:{handoff:'synthetic'}}));
-  await page.route('https://jarvis-connect-staging.hlao-xiong.workers.dev/v1/device/weather/read',route=>{reads++;assert.equal(route.request().headers()['x-jarvis-weather-handoff'],'synthetic');return route.fulfill({status:failure?503:200,headers:{'access-control-allow-origin':origin},json:failure?{code:'WEATHER_NETWORK'}:{location:'Minneapolis',id:600,updatedAt:Date.now(),timezoneOffset:-21600,temperature:25,description:'light snow',feelsLike:15,humidity:70,windMph:8,precipitationProbability:.4,sunrise:1765198800,sunset:1765231200,days:[{date:'2026-12-07',low:20,high:30,pop:.4,samples:8,description:'light snow'}],intervals:Array.from({length:40},(_,i)=>({time:1796623200+i*10800,temperature:25-Math.floor(i/8)*3,low:25-Math.floor(i/8)*3,high:30-Math.floor(i/8)*3,id:600,pop:.4,description:'light snow'})),limitations:'Three-hour sampled forecasts; partial days.'}});});
+  await page.route('https://jarvis-connect-staging.hlao-xiong.workers.dev/v1/device/weather/read',route=>{reads++;assert.equal(route.request().headers()['x-jarvis-weather-handoff'],'synthetic');return route.fulfill({status:failure?503:200,headers:{'access-control-allow-origin':origin},json:failure?{code:'WEATHER_NETWORK'}:{location:'Minneapolis',id:600,updatedAt:snapshotNow,timezoneOffset:-21600,temperature:25,description:'light snow',feelsLike:15,humidity:70,windMph:8,precipitationProbability:.4,sunrise:1765198800,sunset:1765231200,days:[{date:'2026-12-07',low:20,high:30,pop:.4,samples:8,description:'light snow'}],intervals:Array.from({length:40},(_,i)=>({time:snapshotNow/1000+i*10800,temperature:25-Math.floor(i/8)*3,low:25-Math.floor(i/8)*3,high:30-Math.floor(i/8)*3,id:600,pop:.4,description:'light snow'})),limitations:'Three-hour sampled forecasts; partial days.'}});});
   await page.route(url=>url.pathname.includes('/chat'),route=>{glm++;return route.abort();});
   await page.goto(origin);await page.evaluate(()=>document.body.dataset.jarvisSession='authenticated');await page.getByRole('button',{name:'OPEN JARVIS MENU'}).click();await page.getByRole('button',{name:/^MEDIA/}).click();await page.locator('[data-media-app="weather"]').click();
   const reader=page.getByRole('article',{name:'Weather details'});await reader.getByText('25°F · light snow',{exact:true}).waitFor();assert.match(await reader.innerText(),/Humidity 70%.*Wind 8 MPH/);assert.equal(await page.locator('.weather-attribution img').evaluate(n=>n.complete&&n.naturalWidth>0),true);
-  await page.screenshot({path:'test-results/weather-five-day-initial-600.png'});
+  await page.screenshot({path:`test-results/weather-five-day-initial-${page.viewportSize().width}.png`});
   assert.equal(await page.locator('.weather-day').count(),5);
+  assert.deepEqual(await page.locator('.weather-day').evaluateAll(nodes=>nodes.map(n=>n.dataset.weatherDay)),['2026-12-07','2026-12-08','2026-12-09','2026-12-10','2026-12-11']);
+  for(const card of await page.locator('.weather-day').all())assert.match(await card.innerText(),/Hi -?\d+° \/ Lo -?\d+°/,'each rendered day contains actual sample values, not an empty placeholder');
   assert.match(await page.locator('.weather-day').first().innerText(),/TODAY/);
   assert.equal(await page.locator('.weather-day').filter({hasText:'Wind N/A'}).count(),5);
   assert.ok(await page.locator('.weather-summary li').count()>0);
@@ -22,10 +25,10 @@ const origin='https://jarvis-hud-staging.hlao-xiong.workers.dev';
   }
   assert.ok(await page.locator('.weather-days').evaluate(n=>n.scrollLeft>0));
   const beforeBrowse=reads;await page.keyboard.press('ArrowLeft');assert.equal(await page.locator('.weather-day').nth(3).evaluate(n=>n===document.activeElement),true);await page.keyboard.press('ArrowRight');assert.equal(reads,beforeBrowse,'browsing forecast columns never requests new data');
-  await page.screenshot({path:'test-results/weather-five-day-last-column-600.png'});
+  await page.screenshot({path:`test-results/weather-five-day-last-column-${page.viewportSize().width}.png`});
   await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');
   assert.equal(await page.getByRole('button',{name:'REFRESH',exact:true}).evaluate(n=>n===document.activeElement),true,'columns do not trap focus');
-  await page.screenshot({path:'test-results/weather-five-day-600.png'});
+  await page.screenshot({path:`test-results/weather-five-day-${page.viewportSize().width}.png`});
   await reader.focus();await page.keyboard.press('ArrowDown');assert.ok(await reader.evaluate(n=>n.scrollTop>0));for(let i=0;i<7;i++)await page.keyboard.press('ArrowRight');assert.equal(await page.getByRole('button',{name:'REFRESH',exact:true}).evaluate(n=>n===document.activeElement),true);
   failure=true;await page.keyboard.press('Enter');await page.getByText('Weather network request failed. Refresh to retry.').waitFor();assert.equal(await reader.count(),0);failure=false;
   await page.getByRole('button',{name:'REFRESH',exact:true}).click();await reader.waitFor();await page.keyboard.press('Escape');await page.locator('[data-media-app="weather"]').waitFor();await page.locator('[data-media-app="weather"]').click();await page.getByRole('button',{name:'MAIN MENU',exact:true}).click();await page.getByRole('button',{name:/^AI(?: |$)/}).click();
