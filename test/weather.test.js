@@ -21,3 +21,27 @@ test('Weather outlook highlights only actual precipitation, snow, temperature an
   const bullets=weather.forecastSummary(days);assert.ok(bullets.some(s=>s.includes('80%')));assert.ok(bullets.some(s=>s.startsWith('Snow indicated')));assert.ok(bullets.some(s=>s.includes('drop 20°F')));assert.ok(bullets.some(s=>s.includes('Strong wind')));assert.ok(bullets.every(s=>!s.includes('snow probability')));assert.deepEqual(weather.forecastSummary([]),['Forecast samples unavailable. Current conditions only.']);
   assert.ok(weather.forecastSummary([40,37,34,31,28].map((high,i)=>({day:String(i),sampleCount:8,high}))).some(s=>s.includes('drop 12°F')),'gradual five-day changes are not lost');
 });
+const suggestionNow=Date.parse('2026-12-07T18:00Z');
+function suggestionFixture(){
+  const report={updatedAt:suggestionNow,timezoneOffset:0,temperature:25,feelsLike:20,windMph:8,id:600,location:'Fixture city',description:'snow',sunset:suggestionNow/1000+7200,intervals:[{time:suggestionNow/1000+86400,temperature:25,id:600,description:'snow',pop:.4}],days:[]};
+  const days=Array.from({length:5},(_,i)=>({day:i?'DAY'+i:'TODAY',dateLabel:'12/'+(7+i),date:'2026-12-'+String(7+i).padStart(2,'0'),sampleCount:8,partial:i===0,low:20,high:30,windMph:null,pop:.4,snow:true,rain:false,storm:false,id:600}));return {report,days};
+}
+test('Suggestions prioritize today, deduplicate repeated actions and preserve underlying AI forecast data',()=>{
+  const {report,days}=suggestionFixture();days[1].low=-5;const before=JSON.stringify(report);
+  const tips=weather.suggestions(report,days,suggestionNow);assert.ok(tips.length>=3&&tips.length<=5);assert.match(tips[0],/TODAY/);assert.match(tips[1],/TODAY/);assert.ok(tips.some(s=>s.includes('DAY1')&&s.includes('Extreme cold')));assert.equal(tips.filter(s=>s.includes('Snow indicated')).length,1);assert.equal(JSON.stringify(report),before);assert.match(weather.reply(report,'Will it snow tomorrow?'),/Snow appears in the available samples/);
+  days[2].storm=true;days[3].high=95;days[4].windMph=30;assert.equal(weather.suggestions(report,days,suggestionNow).length,5,'many supported signals remain capped at five');
+});
+test('Probability alone cannot create umbrella, snow-travel or thunderstorm advice',()=>{
+  const {report,days}=suggestionFixture();Object.assign(report,{temperature:70,feelsLike:70,windMph:5,id:800});for(const d of days)Object.assign(d,{low:70,high:75,id:800,snow:false,rain:false,storm:false,pop:1});
+  const tips=weather.suggestions(report,days,suggestionNow);assert.ok(tips.length>=3&&tips.length<=5);assert.doesNotMatch(tips.join(' '),/umbrella|extra travel|Thunderstorms|insulated|Strong wind/);assert.match(tips.join(' '),/Precipitation is possible/);
+});
+test('Actual storm, wind, heat and pleasant measurements produce appropriate day-specific advice',()=>{
+  const {report,days}=suggestionFixture();for(const d of days)Object.assign(d,{low:65,high:75,id:800,snow:false,rain:false,storm:false,pop:.1});days[0].rain=true;Object.assign(report,{id:201,temperature:70,feelsLike:70,windMph:30});
+  let tips=weather.suggestions(report,days,suggestionNow);assert.match(tips[0],/TODAY.*Thunderstorms/);assert.match(tips.join(' '),/TODAY.*secure loose outdoor items/);assert.doesNotMatch(tips.join(' '),/umbrella|Mild conditions/);
+  Object.assign(report,{id:500,windMph:5});tips=weather.suggestions(report,days,suggestionNow);assert.match(tips.join(' '),/TODAY.*bring an umbrella/);days[0].rain=false;
+  Object.assign(report,{id:800,temperature:90,feelsLike:95,windMph:5});tips=weather.suggestions(report,days,suggestionNow);assert.match(tips.join(' '),/TODAY.*stay hydrated/);
+  Object.assign(report,{temperature:70,feelsLike:70});tips=weather.suggestions(report,days,suggestionNow);assert.match(tips.join(' '),/TODAY.*Mild conditions/);
+});
+test('Missing measurements do not generate invented weather advice or padded duplicate tips',()=>{
+  const tips=weather.suggestions({},[{day:'TODAY',date:'2026-12-07',dateLabel:'12/7',partial:true,sampleCount:0}],suggestionNow);assert.equal(tips.length,1);assert.match(tips[0],/Forecast samples unavailable/);assert.doesNotMatch(tips[0],/warm|snow|storm|hydrated|umbrella|wind/i);
+});
