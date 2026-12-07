@@ -18,8 +18,8 @@ function stagingBuildId(source) {
   const hash = crypto.createHash('sha1'); const staging = path.join(source, 'staging');
   for (const file of PUBLIC_FILES) {
     const from = ['auth-config.js', 'connectors-config.js'].includes(file) ? path.join(staging, file) : path.join(source, file);
-    const normalized = fs.readFileSync(from, 'utf8').replace(/\r\n/g, '\n');
-    hash.update(file).update('\0').update(normalized, 'utf8').update('\0');
+    const normalized = /\.png$/i.test(file) ? fs.readFileSync(from) : fs.readFileSync(from, 'utf8').replace(/\r\n/g, '\n');
+    hash.update(file).update('\0').update(normalized).update('\0');
   }
   return hash.digest('hex');
 }

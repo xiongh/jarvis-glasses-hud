@@ -432,7 +432,7 @@
     { id: 'tiktok', title: 'TIKTOK', status: 'GLASSES ADAPTER NOT AVAILABLE', experience: 'status' },
     { id: 'x', title: 'X', status: 'GLASSES ADAPTER NOT AVAILABLE', experience: 'status' },
     { id: 'maps', title: 'MAPS', status: 'HUD EXPERIENCE PLANNED · NO ACCOUNT REQUIRED', experience: 'status' },
-    { id: 'weather', title: 'WEATHER', status: 'HUD EXPERIENCE PLANNED · NO ACCOUNT REQUIRED', experience: 'status' },
+    { id: 'weather', title: 'WEATHER', status: 'PHONE LOCATION · NO PROVIDER ACCOUNT REQUIRED', experience: 'weather' },
   ];
 
   function registerHudUpdates(navigatorObject = globalThis.navigator, target = globalThis, documentObject = globalThis.document) {
@@ -641,13 +641,13 @@
         state = { ...state, screen: item?.id === 'ai' ? 'chat' : item?.id === 'media' ? 'media-apps' : 'detail', launch: '' };
       } else if (state.screen === 'media-apps') {
         const app = MEDIA_APPS[state.mediaSelected];
-        state = state.mediaBackFocused ? { ...state, screen: 'menu', mediaBackFocused: false, launch: '' } : { ...state, screen: app?.experience === 'slack' ? 'slack' : app?.experience === 'youtube' ? 'youtube' : app?.experience === 'google-app' ? 'google-app' : 'media-status', mediaAppId: app?.id || '', launch: 'media' };
+        state = state.mediaBackFocused ? { ...state, screen: 'menu', mediaBackFocused: false, launch: '' } : { ...state, screen: app?.experience === 'weather' ? 'weather' : app?.experience === 'slack' ? 'slack' : app?.experience === 'youtube' ? 'youtube' : app?.experience === 'google-app' ? 'google-app' : 'media-status', mediaAppId: app?.id || '', launch: 'media' };
       }
       else state = { screen: 'menu', selected: state.selected };
       return commit();
     };
     const back = () => {
-      if (state.screen === 'slack' || state.screen === 'media-status' || state.screen === 'google-app' || state.screen === 'youtube' || (state.screen === 'chat' && state.launch === 'media')) state = { ...state, screen: 'media-apps', mediaBackFocused: false, launch: '' };
+      if (state.screen === 'weather' || state.screen === 'slack' || state.screen === 'media-status' || state.screen === 'google-app' || state.screen === 'youtube' || (state.screen === 'chat' && state.launch === 'media')) state = { ...state, screen: 'media-apps', mediaBackFocused: false, launch: '' };
       else if (state.screen === 'detail' || state.screen === 'chat' || state.screen === 'connect-apps') state = { ...state, screen: 'menu' };
       else if (state.screen === 'menu') state = { ...state, screen: 'welcome' };
       return commit();
@@ -666,7 +666,8 @@
       if(state.screen==='slack'&&['media','menu'].includes(destination))state={...state,screen:destination==='media'?'media-apps':'menu',mediaBackFocused:false,launch:''};
       return commit();
     };
-    return { snapshot, move, select, back, handleKey, openMediaChat, chooseMedia, leaveSlack, render: commit };
+    const leaveWeather=destination=>{if(state.screen==='weather'&&['media','menu'].includes(destination))state={...state,screen:destination==='media'?'media-apps':'menu',mediaBackFocused:false,launch:''};return commit();};
+    return { snapshot, move, select, back, handleKey, openMediaChat, chooseMedia, leaveSlack, leaveWeather, render: commit };
   }
 
   function handleConnectAppsKey(event, { hud, outlet, document }) {
@@ -696,7 +697,7 @@
 
   function handleAppScreenKey(event, { hud, outlet, document }) {
     const key = navigationKey(event);
-    if (!['google-app','slack'].includes(hud.snapshot().screen)) return false;
+    if (!['google-app','slack','weather'].includes(hud.snapshot().screen)) return false;
     if (key === 'Escape' || key === 'Backspace') { event.preventDefault(); hud.back(); return true; }
     if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return key !== 'Escape';
     const reader = document.activeElement?.closest?.('.google-viewer, .google-email-reader, .google-sheet-grid, .google-document-page, .google-native-detail');
@@ -1205,6 +1206,16 @@
       } finally { view.busy = false; render(hud.snapshot()); }
     };
     const loadGoogleBrowser = (appId) => { const view = googleAppViews[appId]; if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), false); };
+    const weatherApi=globalThis.jarvisWeather;
+    const weatherClient=weatherApi?.createClient({isUnlocked:()=>document.body?.dataset?.jarvisSession==='authenticated'});
+    const weather={initialized:false,busy:false,report:null,status:'',generation:0};
+    const readWeather=async()=>{
+      if(weather.busy||!weatherClient)return;
+      const generation=++weather.generation;weather.busy=true;weather.status='Loading weather…';render(hud.snapshot());
+      try{const report=await weatherClient.read();if(generation!==weather.generation)return;weather.report=report;weather.status=report.forecastError?'Current conditions available · forecast temporarily unavailable.':'Read-only weather · forecast in 3-hour samples';}
+      catch(error){if(generation===weather.generation){weather.report=null;weather.status=weatherApi.errorText(error.message);}}
+      finally{if(generation===weather.generation){weather.busy=false;render(hud.snapshot());}}
+    };
     const slack={initialized:false,busy:false,kind:'channels',items:[],next:null,selected:null,status:'',generation:0,channels:null,cooldownUntil:0,showOtherChannels:false};
     const readSlack=async(selection=null,kind=slack.kind)=>{
       if(slack.busy)return;
@@ -1236,9 +1247,17 @@
     };
     const render = (state) => {
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube');
-      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack');
+      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather');
       outlet.replaceChildren();
       const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
+      if(state.screen==='weather'){
+        if(!weather.initialized){weather.initialized=true;queueMicrotask(()=>void readWeather());}
+        outlet.append(make('h1','detail-title','WEATHER'),make('p','status',weather.status));
+        if(weather.report)weatherApi.render(document,outlet,weather.report);
+        else if(weatherApi)outlet.append(weatherApi.attribution(document));
+        for(const [label,run] of [['REFRESH',()=>void readWeather()],['BACK TO MEDIA',()=>hud.leaveWeather('media')],['MAIN MENU',()=>hud.leaveWeather('menu')]]){const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.disabled=label==='REFRESH'&&weather.busy;button.addEventListener('click',run);outlet.append(button);}
+        return;
+      }
       if(state.screen==='slack'){
         if(!slack.initialized){slack.initialized=true;queueMicrotask(()=>void readSlack());}
         outlet.append(make('h1','detail-title','SLACK'),make('p','status',slack.status));
@@ -1428,13 +1447,21 @@
         outlet.append(make('p', 'eyebrow', 'JARVIS AI'), make('h1', 'detail-title', 'AI CHAT'));
         const status = make('p', 'status', chatStatus);
         const log = make('div', 'chat-log', ''); log.tabIndex = 0; log.setAttribute('aria-label', 'Current unlocked chat transcript'); visibleTranscript.entries(visibleConversation).forEach(({ role, text, kind }) => log.append(make('p', `chat-message ${role}`, `${role === 'user' ? 'YOU' : kind === 'google' ? 'GOOGLE APPS' : 'JARVIS'}: ${text}`))); if (pendingChatMessage) log.append(make('p', 'chat-message user pending', `YOU: ${pendingChatMessage}`)); log.addEventListener('scroll', () => { chatScrollPositions[visibleConversation] = log.scrollTop; }); outlet.append(status, log); queueMicrotask(() => { log.scrollTop = chatScrollPositions[visibleConversation] || 0; });
+        if(weatherApi&&visibleTranscript.entries(visibleConversation).some(entry=>entry.kind==='weather'))outlet.append(weatherApi.attribution(document));
         const prompt = document.createElement('input'); prompt.type = 'text'; prompt.placeholder = 'ASK JARVIS'; prompt.maxLength = 1000; prompt.value = retryChatMessage; prompt.setAttribute('aria-label', 'Message for JARVIS');
         const send = make('button', 'action', 'SEND'); send.type = 'button'; send.disabled = chatBusy || (!stagingChat?.ready && !chatAuthorization);
+        prompt.addEventListener('input',()=>{send.disabled=chatBusy||(!stagingChat?.ready&&!chatAuthorization&&!weatherApi?.intent(prompt.value));});
         send.addEventListener('click', async () => {
           const evaluation = send.dataset.evaluation === 'granite'; delete send.dataset.evaluation;
           const pendingMessage = prompt.value.trim(); if (!pendingMessage || chatBusy) return;
           const requestGeneration = ++chatRequestGeneration;
           const currentRequest = () => requestGeneration === chatRequestGeneration;
+          if(!evaluation&&weatherApi?.intent(pendingMessage)&&!isGoogleReadRequest(pendingMessage)){
+            chatBusy=true;chatStatus='READING OPENWEATHER · NO AI INFERENCE';pendingChatMessage=pendingMessage;retryChatMessage='';render(hud.snapshot());
+            try{const report=await weatherClient.read(weatherApi.query(pendingMessage));if(!currentRequest())return;visibleConversation='glm';visibleTranscript.append('glm',{role:'user',text:pendingMessage,kind:'weather'},{role:'assistant',text:weatherApi.reply(report,pendingMessage),kind:'weather'});chatStatus='OPENWEATHER · READ-ONLY · THREE-HOUR FORECAST';}
+            catch(error){if(currentRequest()){retryChatMessage=pendingMessage;chatStatus=weatherApi.errorText(error.message);}}
+            finally{if(currentRequest()){chatBusy=false;pendingChatMessage='';render(hud.snapshot());}}return;
+          }
           const clearChatTransport = () => { lastChatTransport = { category: 'none', status: null }; };
           const rememberChatTransport = (error) => { const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null; const category = ['network', 'capability-rejected', 'origin-denied', 'capability-replayed', 'relay-unavailable', 'request-rejected', 'invalid-response'].includes(error?.category) ? error.category : 'unknown'; lastChatTransport = { category, status }; };
           const statusCheck = !evaluation && (isGoogleStatusRequest(pendingMessage) || (lastGoogleStatusCheck && isGoogleStatusFollowUp(pendingMessage)));
@@ -1655,6 +1682,7 @@
     };
     hud = createHud({ render });
     document.addEventListener?.('jarvis-session-locked', () => {
+      weather.generation++;weather.initialized=false;weather.busy=false;weather.report=null;weather.status='';weatherClient?.clear();
       slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;slack.cooldownUntil=0;slack.showOtherChannels=false;
       deviceAppsReady = false;
       chatRequestGeneration += 1; chatBusy = false; lastChatTransport = { category: 'none', status: null }; conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); pendingChatMessage = ''; retryChatMessage = ''; lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; visibleConversation = 'glm';

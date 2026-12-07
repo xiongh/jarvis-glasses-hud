@@ -71,4 +71,9 @@ test('staging packaging identity is stable across Windows and CI line endings', 
   fs.mkdirSync(path.join(copy, 'staging')); for (const file of ['auth-config.js', 'connectors-config.js']) fs.copyFileSync(path.join(source, 'staging', file), path.join(copy, 'staging', file));
   const app = fs.readFileSync(path.join(copy, 'app.js'), 'utf8'); fs.writeFileSync(path.join(copy, 'app.js'), app.replace(/\r?\n/g, '\r\n'));
   assert.equal(stagingBuildId(copy), stagingBuildId(source));
+  // The attribution logo is the first binary public asset. Its build identity
+  // must use its actual bytes, including invalid UTF-8, rather than lossy text.
+  const logoPath=path.join(copy,'openweather-logo.png'),logo=fs.readFileSync(logoPath);
+  logo[0]=0x88;fs.writeFileSync(logoPath,logo);
+  assert.notEqual(stagingBuildId(copy),stagingBuildId(source));
 });
