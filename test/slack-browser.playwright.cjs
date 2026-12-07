@@ -28,7 +28,7 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
         if(historyFailure==='rate')return route.fulfill({status:429,headers:{'access-control-allow-origin':origin,'access-control-expose-headers':'Retry-After','retry-after':'7'},json:{code:'PROVIDER_RATE_LIMITED',diagnostic:{stage:'slack-history',http:429,category:'PROVIDER_RATE_LIMITED'}}});
       }
       if(!input.selection&&++channelReads>1)return route.fulfill({status:429,headers:{'access-control-allow-origin':origin},json:{code:'PROVIDER_LOCAL_LIMIT'}});
-      const channels=Array.from({length:15},(_,i)=>({key:String(i).padStart(43,'k'),title:i===0?'general':i<3?'Team4X':'channel-'+i,isMember:i!==3,selection:String(i).padStart(43,'s')}));
+      const channels=Array.from({length:15},(_,i)=>({key:String(i).padStart(43,'k'),title:i===0?'general':i<3?'Team4X':'channel-'+i,isMember:i!==3&&i!==4,...(i===4?{canRead:true}:{}),selection:String(i).padStart(43,'s')}));
       return route.fulfill({headers:{'access-control-allow-origin':origin},json:input.selection?{kind:'messages',items:Array.from({length:15},(_,i)=>({text:'Visible read-only message '+i+' '+('long content '.repeat(20))})),next:null}:{kind:'channels',items:[...channels,{...channels[1],selection:'duplicate-selection'}],next:null}});
     });
     await page.goto(origin,{waitUntil:'networkidle'});
@@ -39,6 +39,7 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
     await page.getByRole('button',{name:'# general',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'# Team4X',exact:true}).count(),2,'same-ID duplicate removed, distinct same-name channels retained');
     assert.equal(await page.getByRole('button',{name:'# channel-3 · BOT NOT IN CHANNEL',exact:true}).count(),0,'non-member records are separately discoverable, not mixed with joined channels');
+    assert.equal(await page.getByRole('button',{name:'# channel-4',exact:true}).count(),1,'server-authorized user-token public access does not imply bot membership');
     for(let i=0;i<13;i++)await page.keyboard.press('ArrowDown');
     const last=page.getByRole('button',{name:'# channel-14',exact:true});
     assert.equal(await last.evaluate(node=>node===document.activeElement),true);

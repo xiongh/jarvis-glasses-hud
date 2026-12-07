@@ -1244,7 +1244,8 @@
         outlet.append(make('h1','detail-title','SLACK'),make('p','status',slack.status));
         const action=(label,run)=>{const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.addEventListener('click',run);outlet.append(button);return button;};
         if(slack.kind==='channels'){
-          const joined=slack.items.filter(item=>item.isMember!==false),other=slack.items.filter(item=>item.isMember===false);
+          const readable=item=>typeof item.canRead==='boolean'?item.canRead:item.isMember;
+          const joined=slack.items.filter(item=>readable(item)!==false),other=slack.items.filter(item=>readable(item)===false);
           if(joined.length)outlet.append(make('h2','copy','JOINED / AVAILABLE CHANNELS'));
           for(const item of joined)action('# '+item.title,()=>void readSlack(item.selection,'messages'));
           if(other.length){
