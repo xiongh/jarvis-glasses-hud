@@ -104,3 +104,35 @@ files are preserved. No Connect/Auth Worker deployment has been made.
   tests pass. Publication audit 38 assets passes. No deployment yet.
 - Next: shared PDF and spreadsheet registration, bounded continuation engine,
   meaningful large-file/grid tests, then full release/security/compatibility gates.
+
+## Stage 5 frontend checkpoint — integration still in progress
+
+- Shared PDF registration now uses existing PDF.js with speculative fetch disabled,
+  exact validated ranges, serialized/cancelled page renders, bounded canvases and
+  actual-render receipts. No binary-to-text fallback. Source failures destroy the
+  loading task and produce a safe render error instead of a silent pending promise.
+- Shared virtual grid handles native-shaped and parsed Excel workbooks with one
+  window API. Bounded 4-window cache, 50x26 retrieval windows, functional tabs,
+  continuous headers and both scroll axes. Owner's launcher restriction preserved.
+- Common Pages engine supports opaque continuation, deduplication, bounded page
+  retention, backward reload, loop detection and session/exit cancellation.
+- Actual browser pixels verified for scanned PDFs and a 20-page/900-clause contract
+  exceeding 256 KiB, page changes/zoom/disposal. Malformed PDF fails safely.
+- Visible native-shaped cells at rows128/500/1000 and beyond Z, tab switching,
+  backward access/focus exit and bounded DOM pass at 600x600/480x480. A real generated
+  XLSX with1000x60 cells reaches row1000 through the SAME grid and switches tabs.
+- Cloudflare-supported static _headers CSP added. It forbids arbitrary remote
+  images, script/eval, object/base/frame embedding; preserves existing Worker APIs,
+  fonts and supported YouTube frames. Inline style is retained for native layouts;
+  untrusted HTML CSS is independently reconstructed from a resource-free grammar.
+  Source: https://developers.cloudflare.com/workers/static-assets/headers/
+- 152 unit tests pass. Large-content tests pass under the real CSP at both sizes.
+  Existing five-app Google browser also passes with CSP; only its synthetic config
+  script receives an exact test-only hash. Production policy has no inline script
+  exemption. No tests/security assertions skipped. No deployment yet.
+- Remaining Stage5: actual Google document/email continuation and full legacy
+  adapter handling; native Google grid metadata/loader integration; incremental
+  viewer controls; final protocol/security/runtime integration. Do not mark all
+  requirements complete yet based solely on synthetic large-content successes.
+- Separate backend worktree jarvis-main-universal-viewer-delivery created from
+  2a40ded for additive content-only changes; Auth/Connect source/config unchanged.

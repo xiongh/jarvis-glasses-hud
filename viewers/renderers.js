@@ -7,8 +7,8 @@
       const clear=()=>{for(const dispose of resources){try{dispose();}catch{}}resources.clear();host.replaceChildren();};
       const authorized=()=>!disposed&&context.isAuthorized()&&context.scope?.valid()!==false;
       const select=ref=>{if(authorized())context.select?.(ref);};
-      const render=async()=>{if(!authorized())throw Error('SESSION_UNAVAILABLE');clear();await draw({host,model,context,doc,select,resources,node});if(!authorized()){clear();throw Error('SESSION_UNAVAILABLE');}if(!model.coverage.complete)host.append(node(doc,'p','universal-partial',model.coverage.limitation||'More content available.'));};
-      const instance={empty:!(initial.items?.length||initial.blocks?.length||initial.html),scrollElement:host,update(value){const next=content.validate(value);if(next.type!==model.type)throw Error('CONTENT_TYPE_UNSUPPORTED');model=next;return render();},async refresh(){if(!authorized())throw Error('SESSION_UNAVAILABLE');const next=await context.refresh?.();if(next)await instance.update(next);},navigate(event){return shell.navigation(event,{reader:instance.scrollElement,controls:[...(context.controls?.()||host.parentElement?.querySelectorAll('[data-app-focus]')||[])].filter(n=>n!==host),onBack:context.onBack,onBoundary:context.onBoundary});},dispose(){if(disposed)return;context.scope?.remember(context.key||model.type,host);disposed=true;clear();unregister?.();delete host.jarvisViewer;}};
+      const render=async()=>{if(!authorized())throw Error('SESSION_UNAVAILABLE');clear();const rendered=await draw({host,model,context:{...context,isAuthorized:authorized},doc,select,resources,node});instance.scrollElement=rendered?.scrollElement||host;if(rendered?.dispose)resources.add(()=>rendered.dispose());if(!authorized()){clear();throw Error('SESSION_UNAVAILABLE');}if(!model.coverage.complete)host.append(node(doc,'p','universal-partial',model.coverage.limitation||'More content available.'));};
+      const instance={empty:!(initial.items?.length||initial.blocks?.length||initial.html||initial.resource||initial.sheet),scrollElement:host,update(value){const next=content.validate(value);if(next.type!==model.type)throw Error('CONTENT_TYPE_UNSUPPORTED');model=next;return render();},async refresh(){if(!authorized())throw Error('SESSION_UNAVAILABLE');const next=await context.refresh?.();if(next)await instance.update(next);},navigate(event){return shell.navigation(event,{reader:instance.scrollElement,controls:[...(context.controls?.()||host.parentElement?.querySelectorAll('[data-app-focus]')||[])].filter(n=>n!==host&&n!==instance.scrollElement),onBack:context.onBack,onBoundary:context.onBoundary});},dispose(){if(disposed)return;context.scope?.remember(context.key||model.type,host);disposed=true;clear();unregister?.();delete host.jarvisViewer;}};
       let unregister=context.scope?.register(()=>instance.dispose());host.jarvisViewer=instance;try{await render();}catch(error){instance.dispose();throw error;}context.scope?.restore(context.key||model.type,host);return instance;
     }};}
     function blocks({host,model,doc,node}){
@@ -96,6 +96,21 @@
       if(typeof context.openMedia!=='function')throw Error('MEDIA_PROVIDER_UNAVAILABLE');const controller=delivery.mediaAdapter(await context.openMedia(model.resource,host));resources.add(()=>controller.close());
       if(!context.isAuthorized()){controller.close();throw Error('SESSION_UNAVAILABLE');}
       for(const [label,method,args] of [['PLAY','play',()=>[]],['PAUSE','pause',()=>[]],['SEEK BACK','seek',()=>[Math.max(0,(controller.position?.()||0)-30)]],['SEEK FORWARD','seek',()=>[(controller.position?.()||0)+30]],['VOLUME DOWN','setVolume',()=>[Math.max(0,(controller.volume?.()??100)-10)]],['VOLUME UP','setVolume',()=>[Math.min(100,(controller.volume?.()??100)+10)]],['CLOSE','close',()=>[]]]){const button=node(doc,'button','action',label);button.dataset.appFocus='true';button.disabled=method!=='close'&&!controller.capabilities.includes(method);button.addEventListener('click',()=>{if(context.isAuthorized())controller[method]?.(...args());});host.append(button);}
+    }));
+    registry.register('pdf',create(async({host,model,context,resources})=>{
+      const pdf=options.pdf||globalThis.JarvisPdfPreview;if(!pdf)throw Error('PDF_RENDERER_UNAVAILABLE');let viewer;
+      if(context.rangeSource){const source=await context.rangeSource(model.resource);if(!context.isAuthorized())throw Error('SESSION_UNAVAILABLE');viewer=await pdf.renderRange(source,host,{onRendered:context.onRendered});}
+      else{const value=await context.scope.request('pdf:'+model.resource,signal=>shell.authorizedBlob(context,model.resource,{signal,mimes:['application/pdf']}));viewer=await pdf.render(value.blob,host,{onRendered:context.onRendered});}
+      resources.add(()=>viewer.dispose());if(!context.isAuthorized()){await viewer.dispose();throw Error('SESSION_UNAVAILABLE');}
+    }));
+    registry.register('spreadsheet',create(async({host,model,context,resources})=>{
+      const api=options.pagination||globalThis.JarvisVisualPagination;if(!api)throw Error('GRID_RENDERER_UNAVAILABLE');
+      if(model.resource){const office=options.office||globalThis.JarvisOfficePreview;if(!office?.openWorkbook)throw Error('WORKBOOK_PARSER_UNAVAILABLE');const value=await context.scope.request('workbook:'+model.resource,signal=>shell.authorizedBlob(context,model.resource,{signal,mimes:['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.ms-excel','application/vnd.oasis.opendocument.spreadsheet']}));
+        const book=await context.scope.request('parse:'+model.resource,signal=>office.openWorkbook(value.blob,{signal}));resources.add(()=>book.dispose());
+        const window=request=>({version:1,type:'spreadsheet',title:model.title,sheet:book.window(request),coverage:{complete:false,limitation:'Read-only workbook; bounded cell window.'}});
+        return api.grid(host,window({}),{...context,loadWindow:async request=>window(request)});
+      }
+      return api.grid(host,model,context);
     }));
     return registry;
   }

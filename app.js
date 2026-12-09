@@ -1411,7 +1411,8 @@
               // "received" and "visible" are intentionally separate. A
               // typed response is not a successful glasses render until its
               // own current-app element has layout and readable text.
-              const visible = Boolean(element.isConnected && element.getClientRects().length && element.textContent.trim());
+              const canvas=element.querySelector('canvas'),image=element.querySelector('img');
+              const visible = Boolean(element.isConnected && element.getClientRects().length && (canvas?canvas.dataset.rendered==='true':image?image.complete&&image.naturalWidth>0:element.textContent.trim()));
               view.viewerReceipt.rendered = visible;
               if (!visible) {
                 view.status = `${app.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS`;
@@ -1420,20 +1421,28 @@
             };
             if (view.detail && view.binary) {
               const binary = make('article', 'google-viewer google-viewer-document', ''); binary.setAttribute('aria-label', 'Read-only document preview'); binary.tabIndex = 0; binary.dataset.appFocus = 'true'; binary.append(make('h2', 'google-viewer-title', 'AUTHORIZED DOCUMENT'));
-              outlet.append(binary); recordVisibleViewer(binary);
+              outlet.append(binary); if(view.viewerReceipt)view.viewerReceipt.rendered=false;
               queueMicrotask(async () => {
                 try {
                   const mime = String(view.binary.mime || '').toLowerCase();
-                  if (view.binary.kind === 'pdf-range') { if (!globalThis.JarvisPdfPreview?.renderRange) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.renderRange) throw new Error('PDF renderer unavailable'); const renderer = await globalThis.JarvisPdfPreview.renderRange(view.binary, binary); view.binary.dispose = () => renderer.dispose(); }
+                  if (view.binary.kind === 'pdf-range' && visualRegistry && globalThis.JarvisVisualDelivery) {
+                    if(!globalThis.JarvisPdfPreview?.renderRange)await import('./staging-pdf-viewer.js');
+                    const source=view.binary,scope=visualScope,delivery=new globalThis.JarvisVisualDelivery.Delivery(scope),ref='pdf-'+crypto.randomUUID().replaceAll('-','');
+                    delivery.register(ref,{mime:'application/pdf',read:async(offset,length,options)=>offset===0?{bytes:source.first.subarray(0,length),mime:'application/pdf',start:0,end:Math.min(source.first.length,length)-1,total:source.total}:source.requestRange(offset,length,options)});
+                    source.dispose=()=>{delivery.dispose();view.universal?.dispose?.();};
+                    await mountVisual(binary,{version:1,type:'pdf',title:'PDF',resource:ref,mime:'application/pdf',coverage:{complete:true}},view,{rangeSource:async requested=>{if(requested!==ref)throw Error('RESOURCE_UNAUTHORIZED');const first=await delivery.range(ref,0,262144);return {total:first.total,first:first.bytes,requestRange:(offset,length)=>delivery.range(ref,offset,length)};}});
+                  }
+                  else if (view.binary.kind === 'pdf-range') { if (!globalThis.JarvisPdfPreview?.renderRange) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.renderRange) throw new Error('PDF renderer unavailable'); const renderer = await globalThis.JarvisPdfPreview.renderRange(view.binary, binary); view.binary.dispose = () => renderer.dispose(); }
                   else if (mime === 'application/pdf') { if (!globalThis.JarvisPdfPreview?.render) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.render) throw new Error('PDF renderer unavailable'); const renderer = await globalThis.JarvisPdfPreview.render(view.binary.blob, binary); view.binary.dispose = () => renderer.dispose(); }
                   else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && visualRegistry) { const ref='document-'+crypto.randomUUID().replaceAll('-',''); await mountVisual(binary,{version:1,type:'document',title:'Document',resource:ref,mime,coverage:{complete:false,limitation:'Read-only document preview.'}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};}}); }
                   else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && globalThis.JarvisOfficePreview?.renderDocx) await globalThis.JarvisOfficePreview.renderDocx(view.binary.blob, binary);
+                  else if (['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet'].includes(mime) && visualRegistry) {const ref='workbook-'+crypto.randomUUID().replaceAll('-','');await mountVisual(binary,{version:1,type:'spreadsheet',title:'Workbook',resource:ref,mime,coverage:{complete:false,limitation:'Read-only workbook preview.'}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};}});}
                   else if (['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet'].includes(mime) && globalThis.JarvisOfficePreview?.renderWorkbook) await globalThis.JarvisOfficePreview.renderWorkbook(view.binary.blob, binary);
                   else if (/^image\/(?:jpeg|png|gif|webp)$/.test(mime) && visualRegistry) { const ref='image-'+crypto.randomUUID().replaceAll('-',''); await mountVisual(binary,{version:1,type:'image',title:'Image',resource:ref,mime,coverage:{complete:true}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};}}); }
                   else if (/^text\/(?:plain|markdown|csv|tab-separated-values)$/.test(mime)) { const text = await view.binary.blob.text(); binary.replaceChildren(make('pre', 'google-viewer-line', text.slice(0, 120000))); }
                   else throw new Error('Unsupported safe document renderer');
                   binary.focus?.({ preventScroll: true }); recordVisibleViewer(binary);
-                } catch { view.binary = null; view.status = `${app.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS`; render(hud.snapshot()); }
+                } catch { view.binary?.dispose?.(); view.binary = null; view.status = `${app.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS`; render(hud.snapshot()); }
               });
             } else if (view.detail && view.viewer) {
               const viewer = make('article', `google-viewer google-viewer-${view.viewer.kind}`, ''); viewer.setAttribute('aria-label', `Read-only ${view.viewer.kind} viewer`); viewer.tabIndex = 0; viewer.dataset.appFocus = 'true'; viewer.append(make('h2', 'google-viewer-title', view.viewer.title));
