@@ -55,3 +55,25 @@ files are preserved. No Connect/Auth Worker deployment has been made.
   construction. CSP compatibility remains a release gate before final acceptance.
 - Binary/document transport cancellation and aggregate limits continue in Stage 4.
   No component is yet claimed fully complete/deployed. No staging deployment yet.
+
+## Stage 3 checkpoint
+
+- One renderer registry now implements rich email, document blocks, Calendar,
+  contacts, tasks and messages. Existing Google details/email/calendar and Slack
+  messages mount these renderers through their existing authorized transports.
+- Native app containers and controls remain; shared renderers reuse existing CSS
+  classes. Calendar layout/timezone/AM-PM algorithms are reused, not rewritten.
+- Word parsing remains intact behind its existing format-specific reader; binary
+  document integration follows Stage 4. No fidelity reduction is claimed.
+- Browser reuse tests execute 13 provider-shaped models (Gmail/Outlook, Docs/Notion,
+  Google/Microsoft contacts, three task providers, Slack/Teams, two calendars) at
+  600x600 and 480x480 through the SAME registered renderers, with visible content
+  and disposal assertions. No new provider connection or external request.
+- 146 HUD unit tests pass; universal, five-app Google, Slack and Office browser
+  regressions pass. Publication scan covers 37 assets. No deployment yet.
+- Initial Gmail fixture exposed an adapter mismatch: legacy image blocks lacked
+  the new explicit alt/resource field. Fixed the adapter without weakening the
+  resource policy or browser assertions.
+- Provider previews remain labelled partial. Complete provider pagination,
+  attachment loading and final content traversal/resource gates remain Stages 4-6;
+  no renderer is marked fully COMPLETE on the basis of short fixture success.

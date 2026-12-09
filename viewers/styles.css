@@ -1,0 +1,12 @@
+.universal-viewer{display:grid;gap:8px;min-width:0;max-width:100%;color:inherit}
+.universal-reader{display:block;min-width:0;max-width:100%;max-height:min(62vh,380px);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:8px;box-sizing:border-box;font:16px/1.45 system-ui}
+.universal-reader:focus,.universal-content:focus{outline:2px solid #8ff;outline-offset:2px}
+.universal-controls{display:flex;flex-wrap:wrap;gap:7px}.universal-controls button{min-height:38px}
+.universal-viewer-status,.universal-partial{font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.universal-content{min-width:0;max-width:100%;box-sizing:border-box}
+.universal-content .google-viewer-line,.universal-content .google-viewer-paragraph,.universal-content .google-viewer-list{font-size:clamp(14px,2.8vw,18px);line-height:1.5}
+.universal-content table{max-width:100%;border-collapse:collapse}.universal-content td{padding:6px;border:1px solid #7d9fc7;overflow-wrap:anywhere;white-space:pre-wrap}
+.universal-content .google-viewer-heading{font-size:clamp(16px,3.2vw,20px)}
+.universal-contact,.universal-task,.universal-message{display:grid;gap:6px;margin-bottom:12px;min-width:0}
+.universal-message-sender{font-size:17px}.universal-message-date{font-size:12px}.universal-message-body{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.universal-attachment{font-size:13px}.universal-content .google-email-html{font-size:14px}

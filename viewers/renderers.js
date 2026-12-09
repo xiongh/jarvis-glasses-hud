@@ -1,0 +1,77 @@
+(function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./content'):root.JarvisVisualContent,typeof module==='object'&&module.exports?require('./shell'):root.JarvisViewerShell);if(typeof module==='object'&&module.exports)module.exports=api;else root.JarvisVisualRenderers=api;}(globalThis,function(content,shell){
+  'use strict';
+  function createRegistry(options={}){
+    const registry=new content.Registry(),node=shell.node;
+    function create(draw){return {mount(host,initial,context){
+      let disposed=false,model=initial;const doc=host.ownerDocument,resources=new Set();host.dataset.universalReader='true';host.classList.add('universal-content');host.tabIndex=0;
+      const clear=()=>{for(const dispose of resources){try{dispose();}catch{}}resources.clear();host.replaceChildren();};
+      const authorized=()=>!disposed&&context.isAuthorized()&&context.scope?.valid()!==false;
+      const select=ref=>{if(authorized())context.select?.(ref);};
+      const render=()=>{if(!authorized())throw Error('SESSION_UNAVAILABLE');clear();draw({host,model,context,doc,select,resources,node});if(!model.coverage.complete)host.append(node(doc,'p','universal-partial',model.coverage.limitation||'More content available.'));};
+      const instance={empty:!(initial.items?.length||initial.blocks?.length||initial.html),scrollElement:host,update(value){const next=content.validate(value);if(next.type!==model.type)throw Error('CONTENT_TYPE_UNSUPPORTED');model=next;render();},async refresh(){if(!authorized())throw Error('SESSION_UNAVAILABLE');const next=await context.refresh?.();if(next)instance.update(next);},navigate(event){return shell.navigation(event,{reader:host,controls:[...(context.controls?.()||host.parentElement?.querySelectorAll('[data-app-focus]')||[])].filter(n=>n!==host),onBack:context.onBack,onBoundary:context.onBoundary});},dispose(){if(disposed)return;context.scope?.remember(context.key||model.type,host);disposed=true;clear();unregister?.();delete host.jarvisViewer;}};
+      let unregister=context.scope?.register(()=>instance.dispose());host.jarvisViewer=instance;render();context.scope?.restore(context.key||model.type,host);return instance;
+    }};}
+    function blocks({host,model,doc,node}){
+      for(const block of model.blocks||[]){let item;
+        if(block.kind==='table'){
+          item=node(doc,'table','google-viewer-table');const rows=block.rows||String(block.text||'').split(/\n|\\n/).map(line=>line.split('|').map(cell=>cell.trim()));
+          for(const row of rows){const tr=doc.createElement('tr');for(const cell of row)tr.append(node(doc,'td','google-viewer-table-row',cell));item.append(tr);}
+        }else if(block.kind==='image'){item=node(doc,'p','google-email-image',block.alt||'[Image]');}
+        else{item=node(doc,block.kind==='heading'?'h'+Math.max(2,block.level||2):block.kind==='quote'?'blockquote':'p','google-viewer-'+block.kind,block.kind==='list'?'• '+(block.text||''):block.text||'');if(block.bold)item.style.fontWeight='700';if(block.italic)item.style.fontStyle='italic';if(block.align)item.style.textAlign=block.align;}
+        host.append(item);
+      }
+    }
+    registry.register('document',create(args=>{
+      args.host.append(node(args.doc,'h2','google-viewer-title',args.model.title));blocks(args);
+      for(const item of args.model.items||[])args.host.append(node(args.doc,'h3','google-viewer-heading',item.title||''),node(args.doc,'p','google-viewer-paragraph',item.text||''));
+    }));
+    registry.register('html',create(args=>{
+      const {host,model,doc}=args,person=model.items?.[0]||{};
+      host.append(node(doc,'h2','google-email-subject',model.title));const header=node(doc,'section','google-email-header'),sender=node(doc,'div','google-email-sender');
+      const avatar=node(doc,'span','google-email-avatar',(person.sender||'?').charAt(0).toUpperCase());avatar.setAttribute('aria-hidden','true');sender.append(node(doc,'strong','google-email-from',person.sender||''));
+      if(person.recipients?.length)sender.append(node(doc,'span','google-email-to','to '+person.recipients.join(', ')));header.append(avatar,sender,node(doc,'time','google-email-date',person.timestamp||''));host.append(header);
+      if(model.html){const body=node(doc,'section','google-email-html');body.append(shell.sanitizeHtml(doc,model.html));host.append(body);}
+      else for(const block of model.blocks||[]){
+        if(block.kind==='table'){const table=node(doc,'section','google-email-table');for(const row of block.rows||String(block.text||'').split(/\n|\\n/).map(line=>line.split('|')))table.append(node(doc,'p','google-email-table-row',row.map(cell=>cell.trim()).join(' | ')));host.append(table);}
+        else host.append(node(doc,block.kind==='heading'?'h3':'p','google-email-'+block.kind,block.kind==='image'?'[Image]':block.kind==='list'?'• '+block.text:block.text||''));
+      }
+    }));
+    registry.register('contacts',create(({host,model,doc,select})=>{
+      host.append(node(doc,'h2','google-viewer-title',model.title));
+      for(const item of [...(model.items||[])].sort((a,b)=>(a.title||'').localeCompare(b.title||''))){const card=node(doc,'section','universal-contact');
+        if(item.ref){const button=node(doc,'button','action',item.title||'Unnamed contact');button.dataset.appFocus='true';button.addEventListener('click',()=>select(item.ref));card.append(button);}else card.append(node(doc,'h3','google-viewer-heading',item.title||'Unnamed contact'));
+        for(const text of [item.organization,...(item.phones||[]),...(item.emails||[]),...(item.addresses||[]),item.text].filter(Boolean))card.append(node(doc,'p','google-viewer-line',text));host.append(card);}
+    }));
+    registry.register('tasks',create(({host,model,doc,select})=>{
+      host.append(node(doc,'h2','google-viewer-title',model.title));
+      for(const item of model.items||[]){const task=node(doc,'section','universal-task');if(item.group)task.append(node(doc,'p','copy',item.group));
+        const title=node(doc,item.ref?'button':'h3',item.ref?'action':'google-viewer-heading',(item.completed?'☑ ':'☐ ')+(item.title||'Task'));
+        if(item.ref){title.dataset.appFocus='true';title.addEventListener('click',()=>select(item.ref));}task.append(title);
+        if(item.due)task.append(node(doc,'p','google-viewer-line','DUE: '+item.due));if(item.completed!==undefined)task.append(node(doc,'p','google-viewer-line',item.completed?'Completed':'Not completed'));
+        if(item.text)task.append(node(doc,'p','google-viewer-line',item.text));host.append(task);}
+    }));
+    registry.register('messages',create(({host,model,doc})=>{
+      for(const item of model.items||[]){const message=node(doc,'section','universal-message');
+        if(item.sender)message.append(node(doc,'strong','universal-message-sender',item.sender));if(item.timestamp)message.append(node(doc,'time','universal-message-date',item.timestamp));
+        message.append(node(doc,'p','universal-message-body',item.text||''));if(item.thread)message.append(node(doc,'p','copy','THREAD · '+item.thread));
+        for(const attachment of item.attachments||[])message.append(node(doc,'p','universal-attachment',attachment.title+' · '+attachment.mime));host.append(message);}
+    }));
+    registry.register('calendar',create(({host,model,context,doc,select})=>{
+      if(!model.date){host.append(node(doc,'h2','google-viewer-title',model.title));for(const event of model.items||[]){host.append(node(doc,'h3','google-viewer-heading',event.title||''));for(const text of [event.start&&'START: '+event.start,event.end&&'END: '+event.end,event.text].filter(Boolean))host.append(node(doc,'p','google-viewer-line',text));}return;}
+      const calendar=options.calendar;if(!calendar?.layout||!calendar?.displayRange||!calendar?.hourLabel)throw Error('CALENDAR_LAYOUT_UNAVAILABLE');
+      const source={date:model.date,timeZone:model.timeZone,events:(model.items||[]).filter(item=>item.kind!=='task').map(item=>({...item,summary:item.title})),tasks:[]};
+      const layout=calendar.layout(source),day=node(doc,'section','calendar-day'),rail=node(doc,'section','calendar-all-day');rail.append(node(doc,'strong','calendar-section-title','ALL DAY & TASKS'));
+      const top=[...layout.allDay,...(model.items||[]).filter(item=>item.kind==='task')];
+      for(const item of top){const button=node(doc,'button','calendar-top-item'+(item.kind==='task'?' calendar-task':''),(item.kind==='task'?'TASK · ':'')+item.title);button.dataset.appFocus='true';button.addEventListener('click',()=>select(item.ref));rail.append(button);}
+      if(!top.length)rail.append(node(doc,'p','calendar-empty-top','NO ALL-DAY EVENTS OR OPEN TASKS'));day.append(rail);
+      const timeline=node(doc,'section','calendar-timeline');timeline.setAttribute('aria-label','Hourly calendar timeline');
+      for(let hour=0;hour<24;hour++){const label=node(doc,'span','calendar-hour',calendar.hourLabel(hour));label.style.top=(hour/24*100)+'%';timeline.append(label);}
+      for(const event of layout.timed){const range=calendar.displayRange(event.start,event.end,model.timeZone),button=node(doc,'button','calendar-event',event.title+(range?'\n'+range:''));button.dataset.appFocus='true';button.dataset.calendarEvent=event.key||'';button.style.top=Math.max(0,event.startMinute/14.4)+'%';button.style.height=Math.max(4,Math.min(100,(event.endMinute-event.startMinute)/14.4))+'%';button.style.left=(9+event.column*(88/event.columns))+'%';button.style.width=Math.max(18,86/event.columns)+'%';button.setAttribute('aria-label','Event '+event.key+': '+event.title+(range?', '+range:''));button.addEventListener('click',()=>select(event.ref));timeline.append(button);}
+      let nowMinutes=-1;try{const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:model.timeZone,hourCycle:'h23',hour:'2-digit',minute:'2-digit',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));if(parts.year+'-'+parts.month+'-'+parts.day===model.date)nowMinutes=Number(parts.hour)*60+Number(parts.minute);}catch{}
+      if(nowMinutes>=0&&calendar.displayTime){const now=node(doc,'span','calendar-now','NOW · '+calendar.displayTime(new Date().toISOString(),model.timeZone));now.style.top=nowMinutes/14.4+'%';timeline.append(now);}
+      day.append(timeline);host.append(day);queueMicrotask(()=>{if(context.isAuthorized()&&host.isConnected)(timeline.querySelector(nowMinutes>=0?'.calendar-now':'.calendar-event'))?.scrollIntoView?.({block:'center',behavior:'auto'});});
+    }));
+    return registry;
+  }
+  return Object.freeze({createRegistry});
+}));

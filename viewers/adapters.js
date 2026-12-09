@@ -35,10 +35,11 @@
     return finish({...base('files',data.title||'Files',options),items:(data.files||data.entries||data.value||[]).map((entry,index)=>({key:String(index),...reference(entry.selection),title:text(entry.name),kind:entry.folder||entry['.tag']==='folder'||entry.mimeType==='application/vnd.google-apps.folder'?'folder':'file',mime:text(entry.mimeType||entry.file?.mimeType),...(Number.isSafeInteger(Number(entry.size))?{size:Number(entry.size)}:{})}))});
   }
   function legacyGoogle(data,type='document'){
-    if(data.email)return email('gmail',data.email);
+    if(data.email){const result=email('gmail',data.email);if(!data.email.html&&data.email.blocks)result.blocks=data.email.blocks.map(b=>b.kind==='image'?{kind:'image',alt:b.text||'[Image]'}:{...b});return content.validate(result);}
     const viewer=data.viewer||data;
     if(viewer.sheet)return finish({...base('spreadsheet',viewer.title),sheet:{tabs:viewer.sheet.tabs||[],active:viewer.sheet.tabIndex||0,rowStart:viewer.sheet.startRow||1,columnStart:viewer.sheet.columnStart||1,rows:viewer.sheet.rows||[]}});
     if(viewer.blocks)return document('google',viewer);
+    if(['tasks','contacts','calendar','messages'].includes(type))return finish({...base(type,viewer.title||''),items:[{title:text(viewer.title),text:text(viewer.text)}]});
     return finish({...base(type,viewer.title||''),blocks:[{kind:'paragraph',text:text(viewer.text)}]});
   }
   return Object.freeze({email,document,calendar,contacts,tasks,messages,files,legacyGoogle,fromConnect:content.fromConnect});

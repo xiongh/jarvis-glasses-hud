@@ -698,6 +698,8 @@
   function handleAppScreenKey(event, { hud, outlet, document }) {
     const key = navigationKey(event);
     if (!['google-app','slack','weather'].includes(hud.snapshot().screen)) return false;
+    const shared = document.activeElement?.closest?.('[data-universal-reader]')?.jarvisViewer;
+    if(shared?.navigate?.(event)===true)return true;
     if (key === 'Escape' || key === 'Backspace') { event.preventDefault(); hud.back(); return true; }
     if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return key !== 'Escape';
     const reader = document.activeElement?.closest?.('.google-viewer, .google-email-reader, .google-sheet-grid, .google-document-page, .google-native-detail');
@@ -997,6 +999,9 @@
     let visualSessionEpoch = 0;
     const newVisualScope = () => globalThis.JarvisViewerShell ? new globalThis.JarvisViewerShell.Scope({ identity: 'hud-unlock-' + (++visualSessionEpoch), isAuthorized: () => authConfig.enabled !== true || document.body?.dataset?.jarvisSession === 'authenticated' }) : null;
     let visualScope = newVisualScope();
+    const visualRegistry = globalThis.JarvisVisualRenderers?.createRegistry({calendar:{layout:calendarLayout,displayRange:calendarDisplayRange,hourLabel:calendarHourLabel,displayTime:calendarDisplayTime}});
+    const mountVisual = async (host, model, view, extra = {}) => { const scope=visualScope; if(!scope?.valid()||!visualRegistry)return; const instance=await visualRegistry.mount(host,model,{scope,key:stateKey(model),isAuthorized:()=>scope===visualScope&&scope.valid(),controls:()=>[...outlet.querySelectorAll('[data-app-focus]')],onBack:()=>hud.back(),...extra}); if(scope!==visualScope||!scope.valid()||!host.isConnected){instance.dispose();return;}view.universal=instance; };
+    const stateKey = model => model.type+':'+model.title;
     const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, binary: null, viewerStatus: null, viewerReceipt: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
@@ -1264,6 +1269,8 @@
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube');
       outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather');
       outlet.classList?.toggle('weather-mode',state.screen==='weather');
+      slack.universal?.dispose?.(); slack.universal = null;
+      for (const view of Object.values(googleAppViews)) { view.universal?.dispose?.(); view.universal = null; }
       outlet.replaceChildren();
       const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
       if(state.screen==='weather'){
@@ -1300,8 +1307,9 @@
           const reader=make('article','google-viewer slack-message-reader','');
           reader.tabIndex=0;reader.dataset.appFocus='true';reader.setAttribute('aria-label','Slack messages');
           reader.style.cssText='max-height:45vh;overflow:auto;white-space:pre-wrap;font-size:22px;line-height:1.4';
-          for(const item of slack.items)reader.append(make('p','',item.text));
           outlet.append(reader);
+          if(visualRegistry){const model=globalThis.JarvisVisualAdapters.messages('slack',{title:'Slack',items:slack.items},{coverage:slack.next?{complete:false,limitation:'More messages available.'}:{complete:true},...(slack.next?{next:slack.next}:{})});queueMicrotask(()=>{void mountVisual(reader,model,slack).catch(()=>{if(reader.isConnected)reader.textContent='Messages could not render. Refresh to retry.';});});}
+          else for(const item of slack.items)reader.append(make('p','',item.text));
         }
         if(slack.next)action('MORE '+slack.kind.toUpperCase(),()=>void readSlack(slack.next));
         const refresh=action('REFRESH',()=>void readSlack(slack.selected));refresh.disabled=slack.busy;
@@ -1376,19 +1384,10 @@
         addControl('BACK TO MEDIA', () => hud.back());
         outlet.append(controls);
         if (state.mediaAppId === 'calendar' && view.calendar && !view.detail) {
-          const model = calendarLayout(view.calendar), day = make('section', 'calendar-day', ''); day.setAttribute('aria-label', `Calendar timeline for ${view.calendar.date}`);
-          const allDay = make('section', 'calendar-all-day', ''); allDay.append(make('strong', 'calendar-section-title', 'ALL DAY & TASKS'));
-          const topItems = [...model.allDay.map((event) => ({ label: event.summary, number: event.number, kind: 'ALL DAY', command: app.select(event.number) })), ...view.calendar.tasks.map((task) => ({ label: task.title, number: task.number, kind: 'TASK', command: `SHOW TASK ${task.number}` }))];
-          if (topItems.length) topItems.forEach((item) => { const node = make('button', `calendar-top-item${item.kind === 'TASK' ? ' calendar-task' : ''}`, `${item.kind} · ${item.label}`); node.type = 'button'; node.dataset.appFocus = 'true'; node.addEventListener('click', () => { void runGoogleAppCommand('calendar', item.command, true); }); allDay.append(node); });
-          else allDay.append(make('p', 'calendar-empty-top', 'NO ALL-DAY EVENTS OR OPEN TASKS'));
-          day.append(allDay);
-          const timeline = make('section', 'calendar-timeline', ''); timeline.setAttribute('aria-label', 'Hourly calendar timeline');
-          for (let hour = 0; hour < 24; hour += 1) { const label = make('span', 'calendar-hour', calendarHourLabel(hour)); label.style.top = `${(hour / 24) * 100}%`; timeline.append(label); }
-          model.timed.forEach((event) => { const range = calendarDisplayRange(event.start, event.end, view.calendar.timeZone); const button = make('button', 'calendar-event', range ? `${event.summary}\n${range}` : event.summary); button.type = 'button'; button.dataset.appFocus = 'true'; button.dataset.calendarEvent = String(event.number); button.style.top = `${Math.max(0, event.startMinute / 14.4)}%`; button.style.height = `${Math.max(4, Math.min(100, (event.endMinute - event.startMinute) / 14.4))}%`; button.style.left = `${9 + event.column * (88 / event.columns)}%`; button.style.width = `${Math.max(18, 86 / event.columns)}%`; button.setAttribute('aria-label', `Event ${event.number}: ${event.summary}${range ? `, ${range}` : ''}`); button.addEventListener('click', () => { void runGoogleAppCommand('calendar', app.select(event.number), true); }); timeline.append(button); });
-          const now = new Date(); let nowMinutes = -1; try { const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: view.calendar.timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value])); if (`${parts.year}-${parts.month}-${parts.day}` === view.calendar.date) nowMinutes = Number(parts.hour) * 60 + Number(parts.minute); } catch {}
-          if (nowMinutes >= 0) { const indicator = make('span', 'calendar-now', `NOW · ${calendarDisplayTime(now.toISOString(), view.calendar.timeZone)}`); indicator.style.top = `${(nowMinutes / 14.4)}%`; timeline.append(indicator); }
-          day.append(timeline); outlet.append(day);
-          queueMicrotask(() => { const target = timeline.querySelector(nowMinutes >= 0 ? '.calendar-now' : '.calendar-event'); target?.scrollIntoView?.({ block: 'center', behavior: 'auto' }); });
+          const calendarHost=make('section','calendar-shared','');outlet.append(calendarHost);
+          const reference=(kind,number)=>'calendar-'+kind+'-'+String(number).padStart(10,'0');
+          const model={version:1,type:'calendar',title:'Calendar',date:view.calendar.date,timeZone:view.calendar.timeZone,items:[...view.calendar.events.map(event=>({key:String(event.number),ref:reference('event',event.number),title:event.summary,start:event.start,end:event.end,allDay:event.allDay,kind:'event'})),...view.calendar.tasks.map(task=>({key:String(task.number),ref:reference('task',task.number),title:task.title,due:task.due,kind:'task'}))],coverage:{complete:false,limitation:'Bounded daily events and tasks from the approved calendar.'}};
+          queueMicrotask(()=>{void mountVisual(calendarHost,model,view,{select:ref=>{const hit=/^calendar-(event|task)-(\d+)$/.exec(ref);if(hit)void runGoogleAppCommand('calendar',hit[1]==='task'?'SHOW TASK '+Number(hit[2]):app.select(Number(hit[2])),true);}}).catch(()=>{if(calendarHost.isConnected)calendarHost.textContent='Calendar could not render. Refresh to retry.';});});
         }
         if (view.result) {
           const nativeRows = state.mediaAppId !== 'calendar' && !view.detail ? googleListRows(view.result) : [];
@@ -1437,16 +1436,17 @@
             } else if (view.detail && view.viewer) {
               const viewer = make('article', `google-viewer google-viewer-${view.viewer.kind}`, ''); viewer.setAttribute('aria-label', `Read-only ${view.viewer.kind} viewer`); viewer.tabIndex = 0; viewer.dataset.appFocus = 'true'; viewer.append(make('h2', 'google-viewer-title', view.viewer.title));
               if (view.viewer.kind === 'sheet' || view.viewer.kind === 'table') { const grid = view.viewer.sheet?.rows?.length ? view.viewer.sheet.rows : googleSheetGrid(view.viewer.text), sheet = make('section', 'google-sheet-grid', ''); const firstColumn = view.viewer.sheet?.columnStart || 1; const columnName = (index) => { let value = index, label = ''; while (value > 0) { value -= 1; label = String.fromCharCode(65 + value % 26) + label; value = Math.floor(value / 26); } return label; }; const loadWindow = (axis, direction) => { if (state.mediaAppId !== 'sheets' || view.busy) return; const current = view.viewer.sheet || {}; const next = { rowStart: current.startRow || 1, columnStart: current.columnStart || 1, tabIndex: current.tabIndex || 0 }; if (axis === 'row') next.rowStart = Math.max(1, next.rowStart + direction * 50); else next.columnStart = Math.max(1, next.columnStart + direction * 26); if (next.rowStart === current.startRow && next.columnStart === current.columnStart) return; view.sheetWindow = next; void runGoogleAppCommand('sheets', app.select(view.documentNumber || 1), true); }; const width = Math.max(1, ...grid.map((row) => row.length)); const letters = Array.from({ length: width }, (_, index) => columnName(firstColumn + index)); const header = make('div', 'google-sheet-row google-sheet-header', ''); header.append(make('span', 'google-sheet-number', ''), ...letters.map((letter) => make('span', 'google-sheet-cell', letter))); sheet.append(header); grid.forEach((row, rowIndex) => { const line = make('div', 'google-sheet-row', ''); line.append(make('span', 'google-sheet-number', String((view.viewer.sheet?.startRow || 1) + rowIndex)), ...row.map((cell) => make('span', 'google-sheet-cell', cell))); sheet.append(line); }); if (view.viewer.sheet?.tabs?.length) { const tabs = make('p', 'google-sheet-tabs', view.viewer.sheet.tabs.join('  •  ')); viewer.append(tabs); } sheet.addEventListener('jarvis-sheet-boundary', (event) => loadWindow(event.detail?.axis, event.detail?.direction)); sheet.addEventListener('scroll', () => { if (sheet.scrollTop + sheet.clientHeight >= sheet.scrollHeight - 12 && grid.length >= 50) loadWindow('row', 1); }); viewer.append(sheet); }
-              else if (view.viewer.kind === 'document' && view.viewer.blocks?.length) view.viewer.blocks.forEach((block) => { if (block.kind === 'table') { const table = make('section', 'google-viewer-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-viewer-table-row', row.join('  |  ')))); viewer.append(table); } else viewer.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-viewer-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
-              else String(view.viewer.text).split(/\n{1,2}/).filter(Boolean).forEach((line) => viewer.append(make('p', 'google-viewer-line', line)));
+              else if (visualRegistry) {
+                const type=view.viewer.kind==='task'?'tasks':view.viewer.kind==='calendar-event'?'calendar':state.mediaAppId==='contacts'?'contacts':'document';
+                const model=globalThis.JarvisVisualAdapters.legacyGoogle(view.viewer,type);
+                queueMicrotask(()=>{void mountVisual(viewer,model,view).then(()=>recordVisibleViewer(viewer)).catch(()=>{if(viewer.isConnected){view.status=app.title+' · CONTENT DID NOT RENDER';status.textContent=view.status;}});});
+              } else String(view.viewer.text).split(/\n{1,2}/).filter(Boolean).forEach(line=>viewer.append(make('p','google-viewer-line',line)));
               outlet.append(viewer); recordVisibleViewer(viewer); queueMicrotask(() => { viewer.focus?.(); viewer.scrollIntoView?.({ block: 'nearest' }); });
             } else if (view.detail && state.mediaAppId === 'gmail' && view.email) {
               const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message'); email.tabIndex = 0; email.dataset.appFocus = 'true';
-              const sender = String(view.email.from || 'unknown sender'), initial = sender.trim().charAt(0).toUpperCase() || '?'; const header = make('section', 'google-email-header', ''); const avatar = make('span', 'google-email-avatar', initial); avatar.setAttribute('aria-hidden', 'true'); const senderBlock = make('div', 'google-email-sender', ''); senderBlock.append(make('strong', 'google-email-from', sender), ...(view.email.to ? [make('span', 'google-email-to', `to ${view.email.to}`)] : [])); header.append(avatar, senderBlock, ...(view.email.date ? [make('time', 'google-email-date', view.email.date)] : []));
-              email.append(make('h2', 'google-email-subject', view.email.subject || '(no subject)'), header);
-              if (view.email.html) { const body = make('section', 'google-email-html', ''); body.append(renderSafeEmailHtml(view.email.html)); email.append(body); }
-              else if (view.email.blocks?.length) view.email.blocks.forEach((block) => { if (block.kind === 'image') email.append(make('p', 'google-email-image', '[Image]')); else if (block.kind === 'table') { const table = make('section', 'google-email-table', ''); googleSheetGrid(block.text, 20).forEach((row) => table.append(make('p', 'google-email-table-row', row.join('  |  ')))); email.append(table); } else email.append(make(block.kind === 'heading' ? 'h3' : 'p', `google-email-${block.kind}`, block.kind === 'list' ? `• ${block.text}` : block.text)); });
-              else String(view.email.body).split(/\n{1,2}/).filter(Boolean).forEach((paragraph) => email.append(make('p', 'google-email-body', paragraph))); outlet.append(email); recordVisibleViewer(email); queueMicrotask(() => { email.focus?.(); email.scrollIntoView?.({ block: 'nearest' }); });
+              outlet.append(email);
+              if(visualRegistry){const model=globalThis.JarvisVisualAdapters.legacyGoogle({email:view.email});queueMicrotask(()=>{void mountVisual(email,model,view).then(()=>{recordVisibleViewer(email);email.focus?.();email.scrollIntoView?.({block:'nearest'});}).catch(()=>{if(email.isConnected){view.status='GMAIL · CONTENT DID NOT RENDER';status.textContent=view.status;}});});}
+              else {email.append(make('h2','google-email-subject',view.email.subject||'(no subject)'),make('p','google-email-body',view.email.body));recordVisibleViewer(email);}
             } else if (view.detail) {
               const missing = make('p', 'google-render-error', view.result || 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);
             } else {
