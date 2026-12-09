@@ -361,7 +361,9 @@ test('canonical HUD uses Media as the app home and retains the secured phone and
 test('staging Connections app uses only isolated Workers and keeps the owner bearer out of persistent storage', () => {
   const html = fs.readFileSync(path.join(root, 'staging-apps-connect.html'), 'utf8');
   const script = fs.readFileSync(path.join(root, 'staging-apps-connect.js'), 'utf8');
-  assert.match(html, /staging-connections\.webmanifest/); assert.match(html, /Outlook Mail/); assert.match(html, /Facebook/); assert.match(html, /NO CONNECTION REQUIRED/);
+  assert.match(html, /staging-connections\.webmanifest/);
+  assert.match(html, /href="https:\/\/jarvis-connect-staging\.hlao-xiong\.workers\.dev\/phone\/settings"/);
+  assert.doesNotMatch(html, /staging-service-status|Other services|connection-card|WEATHER LOCATION SETTINGS/);
   assert.match(script, /jarvis-auth-staging\.hlao-xiong\.workers\.dev/);
   assert.match(script, /jarvis-connected-apps-staging\.hlao-xiong\.workers\.dev/);
   // Google-account authorization is separate from a short-lived, owner-bound
