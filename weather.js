@@ -23,9 +23,9 @@
     return text+' Probabilities concern precipitation, not specifically rain or snow. Samples may cover only part of a day. Weather data provided by OpenWeather (openweathermap.org).';
   }
   function createClient({fetchImpl=fetch,isUnlocked=()=>false}={}){
-    let generation=0;const pending=new Map();
-    const request=async(url,options,timeout)=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{const response=await fetchImpl(url,{...options,signal:controller.signal});return {response,data:await response.json()};}finally{clearTimeout(timer);}};
-    return {clear(){generation++;pending.clear();},read(query){
+    let generation=0;const pending=new Map(),controllers=new Set();
+    const request=async(url,options,timeout)=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);controllers.add(controller);try{const response=await fetchImpl(url,{...options,signal:controller.signal});return {response,data:await response.json()};}finally{clearTimeout(timer);controllers.delete(controller);}};
+    return {clear(){generation++;for(const controller of controllers)controller.abort();controllers.clear();pending.clear();},read(query){
       if(!isUnlocked())return Promise.reject(Error('WEATHER_LOCKED'));
       const key=query||'',epoch=generation;if(pending.has(key))return pending.get(key);
       const task=(async()=>{

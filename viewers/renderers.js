@@ -83,7 +83,7 @@
     registry.register('files',create(({host,model,doc,select,context})=>{
       host.append(node(doc,'h2','google-viewer-title',model.title));
       if(context.history){const trail=node(doc,'nav','universal-breadcrumbs');trail.setAttribute('aria-label','Folder breadcrumbs');for(const entry of context.history.trail){const link=node(doc,'button','action',entry.title);link.dataset.appFocus='true';link.addEventListener('click',()=>select(entry.ref));trail.append(link);}host.append(trail);}
-      for(const item of model.items||[]){const row=node(doc,'button','action',(item.kind==='folder'?'▸ ':'')+item.title);row.type='button';row.dataset.appFocus='true';row.disabled=!item.ref;row.addEventListener('click',()=>select(item.ref));host.append(row);if(item.mime||item.size!==undefined)host.append(node(doc,'p','copy',[item.mime,item.size!==undefined?item.size+' bytes':''].filter(Boolean).join(' · ')));}
+      for(const item of model.items||[]){const row=node(doc,'button','action',(item.kind==='folder'?'▸ ':'')+item.title);row.type='button';row.dataset.appFocus='true';row.disabled=!item.ref;row.addEventListener('click',()=>select(item.ref));host.append(row);if(item.text)host.append(node(doc,'p','copy',item.text));if(item.mime||item.size!==undefined)host.append(node(doc,'p','copy',[item.mime,item.size!==undefined?item.size+' bytes':''].filter(Boolean).join(' · ')));}
     }));
     registry.register('image',create(async({host,model,context,doc,resources})=>{
       const value=await context.scope.request('image:'+model.resource,signal=>shell.authorizedBlob(context,model.resource,{signal,maxBytes:8388608,mimes:['image/jpeg','image/png','image/gif','image/webp']}));

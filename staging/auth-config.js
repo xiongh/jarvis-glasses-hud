@@ -6,5 +6,6 @@ window.JARVIS_AUTH_CONFIG = Object.freeze({
   workerUrl: 'https://jarvis-auth-staging.hlao-xiong.workers.dev',
   chatRelayUrl: 'https://jarvis-staging-chat-relay.hlao-xiong.workers.dev',
   sessionRestore: true,
+  applicationManagement: true,
 });
 document.documentElement.dataset.jarvisAuthEnabled = 'true';

@@ -112,6 +112,7 @@
     if (status === 'unavailable') return `${title} REQUESTED CONTENT IS UNAVAILABLE`;
     if (status === 'invalid_request') return `${title} REQUEST COULD NOT BE READ`;
     if (status === 'needs_selection') return `${title} SELECT AN ITEM TO OPEN IT`;
+    if (status === 'app_disabled') return `${title} ACCESS UNAVAILABLE · REVIEW PHONE SETTINGS`;
     return `${title} · READ-ONLY · COMPLETE`;
   }
   function googleAppFailureLabel(title, error) {
@@ -621,16 +622,17 @@
     return false;
   }
 
-  function createHud({ render = () => {} } = {}) {
+  function createHud({ render = () => {}, managed = false, invalidateApplications = () => {} } = {}) {
+    let mediaApps=managed?MEDIA_APPS.filter(a=>a.id==='youtube'):MEDIA_APPS;
     let state = { screen: 'welcome', selected: 0, mediaSelected: 0, mediaAppId: '', mediaBackFocused: false, launch: '' };
-    const snapshot = () => ({ ...state, item: MENU[state.selected] && { ...MENU[state.selected] }, mediaItem: MEDIA_APPS[state.mediaSelected] && { ...MEDIA_APPS[state.mediaSelected] } });
+    const snapshot = () => ({ ...state, item: MENU[state.selected] && { ...MENU[state.selected] }, mediaItem: mediaApps[state.mediaSelected] && { ...mediaApps[state.mediaSelected] } });
     const commit = () => { render(snapshot()); return snapshot(); };
     const move = (delta) => {
       if (state.screen === 'media-apps') {
         const direction = Math.sign(delta || 0);
         if (!direction) return commit();
-        if (state.mediaBackFocused) state = { ...state, mediaBackFocused: false, mediaSelected: direction < 0 ? MEDIA_APPS.length - 1 : 0 };
-        else if ((direction > 0 && state.mediaSelected === MEDIA_APPS.length - 1) || (direction < 0 && state.mediaSelected === 0)) state = { ...state, mediaBackFocused: true };
+        if (state.mediaBackFocused) state = { ...state, mediaBackFocused: false, mediaSelected: direction < 0 ? mediaApps.length - 1 : 0 };
+        else if ((direction > 0 && state.mediaSelected === mediaApps.length - 1) || (direction < 0 && state.mediaSelected === 0)) state = { ...state, mediaBackFocused: true };
         else state = { ...state, mediaSelected: state.mediaSelected + direction };
       }
       else state = { ...state, screen: 'menu', selected: (state.selected + delta + MENU.length) % MENU.length };
@@ -642,14 +644,14 @@
         const item = MENU[state.selected];
         state = { ...state, screen: item?.id === 'ai' ? 'chat' : item?.id === 'media' ? 'media-apps' : 'detail', launch: '' };
       } else if (state.screen === 'media-apps') {
-        const app = MEDIA_APPS[state.mediaSelected];
-        state = state.mediaBackFocused ? { ...state, screen: 'menu', mediaBackFocused: false, launch: '' } : { ...state, screen: app?.experience === 'weather' ? 'weather' : app?.experience === 'slack' ? 'slack' : app?.experience === 'youtube' ? 'youtube' : app?.experience === 'google-app' ? 'google-app' : 'media-status', mediaAppId: app?.id || '', launch: 'media' };
+        const app = mediaApps[state.mediaSelected];
+        state = state.mediaBackFocused ? { ...state, screen: 'menu', mediaBackFocused: false, launch: '' } : { ...state, screen: app?.experience === 'weather' ? 'weather' : app?.experience === 'slack' ? 'slack' : app?.experience === 'youtube' ? 'youtube' : app?.experience === 'google-app' ? 'google-app' : app?.experience==='connect-app'?'connect-app':'media-status', mediaAppId: app?.id || '', launch: 'media' };
       }
       else state = { screen: 'menu', selected: state.selected };
       return commit();
     };
     const back = () => {
-      if (state.screen === 'weather' || state.screen === 'slack' || state.screen === 'media-status' || state.screen === 'google-app' || state.screen === 'youtube' || (state.screen === 'chat' && state.launch === 'media')) state = { ...state, screen: 'media-apps', mediaBackFocused: false, launch: '' };
+      if (state.screen === 'weather' || state.screen === 'slack' || state.screen === 'media-status' || state.screen === 'google-app' || state.screen === 'connect-app' || state.screen === 'youtube' || (state.screen === 'chat' && state.launch === 'media')) state = { ...state, screen: 'media-apps', mediaBackFocused: false, launch: '' };
       else if (state.screen === 'detail' || state.screen === 'chat' || state.screen === 'connect-apps') state = { ...state, screen: 'menu' };
       else if (state.screen === 'menu') state = { ...state, screen: 'welcome' };
       return commit();
@@ -663,13 +665,20 @@
       return snapshot();
     };
     const openMediaChat = () => { state = { ...state, screen: 'chat', launch: 'media' }; return commit(); };
-    const chooseMedia = (index) => { if (Number.isInteger(index) && index >= 0 && index < MEDIA_APPS.length) state = { ...state, mediaSelected: index, mediaBackFocused: false }; return commit(); };
+    const chooseMedia = (index) => { if (Number.isInteger(index) && index >= 0 && index < mediaApps.length) state = { ...state, mediaSelected: index, mediaBackFocused: false }; return commit(); };
     const leaveSlack = (destination) => {
       if(state.screen==='slack'&&['media','menu'].includes(destination))state={...state,screen:destination==='media'?'media-apps':'menu',mediaBackFocused:false,launch:''};
       return commit();
     };
     const leaveWeather=destination=>{if(state.screen==='weather'&&['media','menu'].includes(destination))state={...state,screen:destination==='media'?'media-apps':'menu',mediaBackFocused:false,launch:''};return commit();};
-    return { snapshot, move, select, back, handleKey, openMediaChat, chooseMedia, leaveSlack, leaveWeather, render: commit };
+    const setApplications=(catalog,{locked=false}={})=>{
+      const selected=mediaApps[state.mediaSelected]?.id,next=[MEDIA_APPS.find(a=>a.id==='youtube'),...(catalog.apps||[]).filter(a=>!['youtube','drive','sheets','notion','todoist'].includes(a.id)).map(a=>({...MEDIA_APPS.find(old=>old.id===a.id),id:a.id,title:a.name.toUpperCase(),status:'PHONE-MANAGED CONNECTION',experience:MEDIA_APPS.find(old=>old.id===a.id)?.experience||'connect-app',revision:a.revision,tools:a.tools,viewers:a.viewers}))];
+      const changed=mediaApps.filter(a=>a.id!=='youtube'&&(!next.some(n=>n.id===a.id)||next.find(n=>n.id===a.id).revision!==a.revision)).map(a=>a.id);
+      invalidateApplications(changed);mediaApps=next;
+      if(changed.includes(state.mediaAppId))state={...state,screen:'media-apps',mediaAppId:'',launch:'',mediaBackFocused:false};
+      state={...state,mediaSelected:Math.max(0,next.findIndex(a=>a.id===selected))};return locked?snapshot():commit();
+    };
+    return { snapshot, apps:()=>mediaApps, setApplications, move, select, back, handleKey, openMediaChat, chooseMedia, leaveSlack, leaveWeather, render: commit };
   }
 
   function handleConnectAppsKey(event, { hud, outlet, document }) {
@@ -699,7 +708,16 @@
 
   function handleAppScreenKey(event, { hud, outlet, document }) {
     const key = navigationKey(event);
-    if (!['google-app','slack','weather'].includes(hud.snapshot().screen)) return false;
+    if (!['google-app','slack','weather','connect-app'].includes(hud.snapshot().screen)) return false;
+    // Generic Connect readers sit between tool controls and Refresh. Follow
+    // that DOM order when leaving the reader, rather than cycling back to the
+    // first tool and trapping focus between it and the reader.
+    const connectReader = hud.snapshot().screen==='connect-app' && document.activeElement?.closest?.('[data-universal-reader]');
+    if(connectReader && ['ArrowLeft','ArrowRight'].includes(key) && connectReader.scrollWidth<=connectReader.clientWidth+1){
+      const controls=[...outlet.querySelectorAll('[data-app-focus]:not(:disabled)')].filter(n=>n===connectReader||!connectReader.contains(n));
+      const index=controls.indexOf(connectReader),direction=key==='ArrowLeft'?-1:1;
+      if(index>=0&&controls.length){event.preventDefault();const target=controls[(index+direction+controls.length)%controls.length];target.focus({preventScroll:false});target.scrollIntoView?.({block:'nearest'});return true;}
+    }
     const shared = document.activeElement?.closest?.('[data-universal-reader]')?.jarvisViewer;
     if(shared?.navigate?.(event)===true)return true;
     if (key === 'Escape' || key === 'Backspace') { event.preventDefault(); hud.back(); return true; }
@@ -1247,13 +1265,13 @@
       if(slack.cooldownUntil>Date.now()){slack.status=`Slack cooldown: wait ${Math.ceil((slack.cooldownUntil-Date.now())/1000)} seconds, then Refresh.`;render(hud.snapshot());return;}
       if(slack.kind!==kind)slack.items=[];
       slack.kind=kind;slack.selected=selection;
-      const generation=++slack.generation;slack.busy=true;slack.status='Loading Slack…';render(hud.snapshot());
+      const generation=++slack.generation;slack.controller?.abort();slack.controller=new AbortController();slack.busy=true;slack.status='Loading Slack…';render(hud.snapshot());
       try{
         if(document.body?.dataset?.jarvisSession!=='authenticated')throw Error('Unlock JARVIS to read Slack.');
-        const auth=await fetch('https://jarvis-auth-staging.hlao-xiong.workers.dev/v1/connect/slack-read/handoff',{method:'POST',credentials:'include',headers:{'X-Jarvis-HUD':'slack-read'},cache:'no-store',referrerPolicy:'no-referrer'});
+        const auth=await fetch('https://jarvis-auth-staging.hlao-xiong.workers.dev/v1/connect/slack-read/handoff',{method:'POST',credentials:'include',headers:{'X-Jarvis-HUD':'slack-read'},cache:'no-store',referrerPolicy:'no-referrer',signal:slack.controller.signal});
         const handoff=await auth.json();
         if(!auth.ok||typeof handoff.handoff!=='string')throw Error('Your glasses session could not be validated. Unlock JARVIS and retry.');
-        const response=await fetch('https://jarvis-connect-staging.hlao-xiong.workers.dev/v1/device/slack/read',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json','X-Jarvis-Slack-Handoff':handoff.handoff},body:JSON.stringify(selection?{selection}:{operation:'channels'}),cache:'no-store',referrerPolicy:'no-referrer'});
+        const response=await fetch('https://jarvis-connect-staging.hlao-xiong.workers.dev/v1/device/slack/read',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json','X-Jarvis-Slack-Handoff':handoff.handoff},body:JSON.stringify(selection?{selection}:{operation:'channels'}),cache:'no-store',referrerPolicy:'no-referrer',signal:slack.controller.signal});
         const result=await response.json();
         if(generation!==slack.generation)return;
         if(!response.ok){
@@ -1270,14 +1288,53 @@
       }catch(error){if(generation===slack.generation){slack.items=[];slack.next=null;slack.status=error.message||'Slack network error. Refresh to retry.';}}
       finally{if(generation===slack.generation){slack.busy=false;render(hud.snapshot());}}
     };
+    const chatReadApps=new Set();
+    const managed=authConfig.applicationManagement===true&&Boolean(globalThis.JarvisAppManagement);
+    const appClient=managed?globalThis.JarvisAppManagement.createClient():null;
+    const connectView={app:'',tool:'',input:{},result:null,status:'',busy:false,generation:0};
+    const readConnect=async(app,tool,input={limit:10})=>{
+      if(!appClient||connectView.busy)return;const generation=++connectView.generation;Object.assign(connectView,{app:app.id,tool,input,busy:true,status:'Loading read-only content…'});render(hud.snapshot());
+      try{const result=await visualScope.request('connect:'+app.id,signal=>appClient.read(app.id,tool,input,signal));if(generation!==connectView.generation)return;connectView.result=result;connectView.status=result.items.length?'Read-only bounded content':'No results.';}
+      catch(error){if(generation===connectView.generation){connectView.result=null;connectView.status='Content unavailable. Code: '+(error.message||'APP_SERVICE_UNAVAILABLE');}}
+      finally{if(generation===connectView.generation){connectView.busy=false;render(hud.snapshot());}}
+    };
+    const invalidateApplications=ids=>{
+      if(ids.some(id=>chatReadApps.has(id))){
+        chatRequestGeneration++;chatBusy=false;pendingChatMessage='';retryChatMessage='';lastGoogleApp='';lastGmailSubjects=[];lastGoogleOperation=null;
+        const kept={glm:visibleTranscript.entries('glm').filter(item=>!(item.kind==='google'&&ids.some(id=>GOOGLE_APP_SCREENS[id])||item.kind==='weather'&&ids.includes('weather'))),granite:visibleTranscript.entries('granite')};visibleTranscript.clear();for(const conversation of ['glm','granite'])for(const item of kept[conversation])visibleTranscript.append(conversation,item);
+        if(ids.some(id=>GOOGLE_APP_SCREENS[id]))conversations.glm=conversations.glm.filter(item=>item.kind!=='google');for(const id of ids)chatReadApps.delete(id);
+      }
+      for(const id of ids){visualScope?.cancel('google:'+id);visualScope?.cancel('connect:'+id);
+        const view=googleAppViews[id];if(view){view.operation=(view.operation||0)+1;view.binary?.dispose?.();view.universal?.dispose?.();Object.assign(view,{busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,initialized:false,detail:false,sheetWindow:null,documentReference:null});}
+        if(id==='slack'){slack.generation++;slack.controller?.abort();slack.universal?.dispose?.();Object.assign(slack,{items:[],channels:null,next:null,selected:null,initialized:false,busy:false,status:''});}
+        if(id==='weather'){weather.generation++;weatherClient?.clear();Object.assign(weather,{initialized:false,busy:false,report:null,status:''});}
+        if(connectView.app===id){connectView.generation++;connectView.universal?.dispose?.();Object.assign(connectView,{app:'',result:null,busy:false,status:''});}
+      }
+    };
     const render = (state) => {
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube');
-      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather');
+      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather' || state.screen==='connect-app');
       outlet.classList?.toggle('weather-mode',state.screen==='weather');
       slack.universal?.dispose?.(); slack.universal = null;
       for (const view of Object.values(googleAppViews)) { view.universal?.dispose?.(); view.universal = null; }
+      connectView.universal?.dispose?.();connectView.universal=null;
       outlet.replaceChildren();
       const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
+      if(state.screen==='connect-app'){
+        const app=hud.apps().find(a=>a.id===state.mediaAppId);if(!app){hud.back();return;}
+        outlet.append(make('h1','detail-title',app.title),make('p','status',connectView.app===app.id?connectView.status:'Read-only application'));
+        const control=(label,run)=>{const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.disabled=connectView.busy;button.addEventListener('click',run);outlet.append(button);return button;};
+        for(const tool of app.tools.filter(t=>!t.needsSelection))control(tool.title,()=>void readConnect(app,tool.id));
+        if(connectView.app!==app.id&&app.tools.some(t=>!t.needsSelection)){connectView.app=app.id;connectView.result=null;queueMicrotask(()=>void readConnect(app,app.tools.find(t=>!t.needsSelection).id));}
+        if(connectView.app===app.id&&connectView.result){
+          const model=globalThis.JarvisVisualAdapters.fromConnect(connectView.result,{type:app.viewers.includes('tasks')?'tasks':app.viewers.includes('messages')?'messages':'files'}),host=make('section','google-viewer','');host.tabIndex=0;host.dataset.appFocus='true';host.style.cssText='max-height:45vh;overflow:auto';outlet.append(host);
+          queueMicrotask(()=>void mountVisual(host,model,connectView,{select:ref=>{const choices=app.tools.filter(t=>t.needsSelection);for(const tool of choices)control(tool.title,()=>void readConnect(app,tool.id,{selection:ref,limit:10}));}}));
+          if(connectView.result.next)control('LOAD MORE',()=>void readConnect(app,connectView.tool,{...connectView.input,selection:connectView.result.next}));
+        }
+        control('REFRESH',()=>void readConnect(app,connectView.tool||app.tools.find(t=>!t.needsSelection)?.id,connectView.input));
+        const back=control('BACK TO MEDIA',()=>hud.back());back.disabled=false;
+        const main=control('MAIN MENU',()=>{hud.back();hud.back();});main.disabled=false;return;
+      }
       if(state.screen==='weather'){
         if(!weather.initialized){weather.initialized=true;queueMicrotask(()=>void readWeather());}
         outlet.append(make('h1','detail-title weather-title','WEATHER'),make('p','status weather-status',weather.status));
@@ -1350,7 +1407,7 @@
         outlet.append(make('p', 'eyebrow', 'JARVIS APPS'), make('h1', 'detail-title', 'MEDIA'));
         outlet.append(make('p', 'copy media-launcher-help', 'Use the Band or thumb controls to select an app. Connections, permissions, and account changes happen only in the JARVIS phone app.'));
         const grid = make('div', 'media-app-grid', ''); grid.setAttribute('aria-label', 'JARVIS app launcher');
-        MEDIA_APPS.forEach((app, index) => {
+        hud.apps().forEach((app, index) => {
           const tile = make('button', `media-app-tile${app.experience === 'status' ? ' unavailable' : ''}`, '');
           tile.type = 'button'; tile.setAttribute('aria-current', String(!state.mediaBackFocused && index === state.mediaSelected));
           tile.dataset.mediaApp = app.id;
@@ -1364,7 +1421,7 @@
         outlet.append(grid, status, backButton); return;
       }
       if (state.screen === 'media-status') {
-        const app = MEDIA_APPS.find((candidate) => candidate.id === state.mediaAppId) || { title: 'JARVIS APP', status: 'UNAVAILABLE' };
+        const app = hud.apps().find((candidate) => candidate.id === state.mediaAppId) || { title: 'JARVIS APP', status: 'UNAVAILABLE' };
         outlet.append(make('p', 'eyebrow', 'JARVIS APPS'), make('h1', 'detail-title', app.title), make('span', 'unavailable-label', app.status), make('p', 'copy', 'This app does not have an owner-scoped glasses experience yet. Do not enter provider credentials on glasses. If this service needs an account, connect or review it in the JARVIS phone app.'));
         const backButton = make('button', 'action', 'BACK TO MEDIA'); backButton.type = 'button'; backButton.addEventListener('click', () => hud.back()); outlet.append(backButton); return;
       }
@@ -1493,7 +1550,7 @@
           const currentRequest = () => requestGeneration === chatRequestGeneration;
           if(!evaluation&&weatherApi?.intent(pendingMessage)&&!isGoogleReadRequest(pendingMessage)){
             chatBusy=true;chatStatus='READING OPENWEATHER · NO AI INFERENCE';pendingChatMessage=pendingMessage;retryChatMessage='';render(hud.snapshot());
-            try{const report=await weatherClient.read(weatherApi.query(pendingMessage));if(!currentRequest())return;visibleConversation='glm';visibleTranscript.append('glm',{role:'user',text:pendingMessage,kind:'weather'},{role:'assistant',text:weatherApi.reply(report,pendingMessage),kind:'weather'});chatStatus='OPENWEATHER · READ-ONLY · THREE-HOUR FORECAST';}
+            try{chatReadApps.add('weather');const report=await weatherClient.read(weatherApi.query(pendingMessage));if(!currentRequest())return;visibleConversation='glm';visibleTranscript.append('glm',{role:'user',text:pendingMessage,kind:'weather'},{role:'assistant',text:weatherApi.reply(report,pendingMessage),kind:'weather'});chatStatus='OPENWEATHER · READ-ONLY · THREE-HOUR FORECAST';}
             catch(error){if(currentRequest()){retryChatMessage=pendingMessage;chatStatus=weatherApi.errorText(error.message);}}
             finally{if(currentRequest()){chatBusy=false;pendingChatMessage='';render(hud.snapshot());}}return;
           }
@@ -1529,10 +1586,12 @@
               lastGoogleStatusCheck = true;
               clearChatTransport(); chatStatus = `GOOGLE APPS STATUS · ${Date.now() - startedAt} MS`;
             } else if (useGoogleApps) {
+              const app=(directGoogleApp||lastGoogleApp||'').replace(/^google-/,'');if(app)chatReadApps.add(app==='docs'?'documents':app);
               // Provider login and grant management remain phone-only. The
               // glasses use an already approved, short-lived device capability.
               const googleResult = googleConnectors?.paired() ? await googleConnectors.runCommand(googleMessage) : 'Connect Google Apps from the JARVIS menu, then approve this glasses session on your phone before asking that read-only request.';
               const reply = googleResult?.analysis && stagingChat?.analyzeDocument ? await stagingChat.analyzeDocument(googleResult.analysis.instruction, googleResult.analysis.text) : (typeof googleResult === 'string' ? googleResult : googleResult.content);
+              if(!currentRequest())return;
               appendConversation('glm', { role: 'user', text: message, kind: 'google' }, { role: 'assistant', text: reply, kind: 'google' });
               if (directGoogleApp) lastGoogleApp = directGoogleApp;
               const routing = googleResult?.routing;
@@ -1542,7 +1601,7 @@
               conversationMemory.recordGoogle(directGoogleApp || lastGoogleApp, googleResult?.analysis ? 'completed' : typeof googleResult === 'string' ? 'completed' : googleResult?.status);
               clearChatTransport(); chatStatus = googleConnectors?.paired() ? `GOOGLE APPS · READ-ONLY · ${Date.now() - startedAt} MS` : 'GOOGLE APPS NOT CONNECTED · NO GOOGLE REQUEST WAS SENT';
             } else {
-              const reply = await stagingChat.send(message, history, { evaluation }); appendConversation(conversation, { role: 'user', text: message }, { role: 'assistant', text: reply }); conversationMemory.recordChat(message, reply, conversation); clearChatTransport(); chatStatus = evaluation ? `GRANITE 4.0 H MICRO · ${Date.now() - startedAt} MS · RETURN TO GLM` : `GLM-4.7-FLASH · ${Date.now() - startedAt} MS`;
+              const reply = await stagingChat.send(message, history, { evaluation });if(!currentRequest())return; appendConversation(conversation, { role: 'user', text: message }, { role: 'assistant', text: reply }); conversationMemory.recordChat(message, reply, conversation); clearChatTransport(); chatStatus = evaluation ? `GRANITE 4.0 H MICRO · ${Date.now() - startedAt} MS · RETURN TO GLM` : `GLM-4.7-FLASH · ${Date.now() - startedAt} MS`;
             }
           }
           catch (error) {
@@ -1715,7 +1774,11 @@
       outlet.append(make('p', 'eyebrow', 'JARVIS MENU'), make('h1', 'detail-title', item.title), make('span', 'unavailable-label', 'UNAVAILABLE'), make('p', 'copy', item.detail), make('p', 'status', 'NO REQUEST WAS SENT · NO PERMISSION WAS REQUESTED'));
       const backButton = make('button', 'action', 'BACK TO MENU'); backButton.type = 'button'; backButton.addEventListener('click', () => hud.back()); outlet.append(backButton); backButton.focus();
     };
-    hud = createHud({ render });
+    hud = createHud({ render,managed,invalidateApplications });
+    if(managed){
+      const sync=globalThis.JarvisAppManagement.createSynchronizer({load:appClient.catalog,isUnlocked:()=>document.body?.dataset?.jarvisSession==='authenticated',isActive:()=>document.visibilityState!=='hidden',onCatalog:(data,options)=>hud.setApplications(data,options)});
+      document.addEventListener('jarvis-session-locked',()=>sync.clear(true));document.addEventListener('jarvis-session-unlocked',()=>void sync.check());document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')void sync.check();});globalThis.addEventListener?.('focus',()=>void sync.check());sync.start();
+    }
     document.addEventListener?.('jarvis-session-unlocked', () => { if (!visualScope || !visualScope.active) visualScope = newVisualScope(); render(hud.snapshot()); });
     document.addEventListener?.('jarvis-session-locked', () => {
       visualScope?.invalidate();
