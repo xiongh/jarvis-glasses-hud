@@ -1,5 +1,5 @@
 'use strict';
-const assert=require('node:assert/strict'),path=require('node:path');
+const assert=require('node:assert/strict'),path=require('node:path'),{readFileSync}=require('node:fs');
 const {chromium}=require('playwright');
 (async()=>{
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||chromium.executablePath()});
@@ -7,7 +7,7 @@ const {chromium}=require('playwright');
     const page=await browser.newPage({viewport:{width:size,height:size}}),errors=[],requests=[];
     page.on('pageerror',error=>errors.push(error.message));await page.route('**/*',route=>{requests.push(route.request().url());return route.abort();});
     await page.setContent('<main id="mount"></main>');
-    for(const file of ['content','adapters','shell','renderers'])await page.addScriptTag({path:path.join(__dirname,'..','viewers',file+'.js')});
+    for(const file of ['content','adapters','shell','delivery','renderers'])await page.addScriptTag({path:path.join(__dirname,'..','viewers',file+'.js')});
     const result=await page.evaluate(async()=>{
       const api=JarvisViewerShell,root=document.getElementById('mount');let active=true;
       const scope=new api.Scope({identity:'synthetic-owner-a',isAuthorized:()=>active});
@@ -26,6 +26,17 @@ const {chromium}=require('playwright');
       const models=[a.email('gmail',{subject:'Visible mail',from:'Team',to:'Owner',date:'Today',html:'<h2>Visible newsletter</h2><p>Body</p>'},coverage),a.email('outlook',{subject:'Visible mail',from:{emailAddress:{name:'Team'}},body:{contentType:'html',content:'<h2>Visible newsletter</h2><p>Body</p>'}},coverage),a.document('google',{title:'Visible document',blocks:[{kind:'heading',text:'Shared heading'}]},coverage),a.document('notion',{title:'Visible document',blocks:[{type:'heading_1',heading_1:{rich_text:[{plain_text:'Shared heading'}]}}]},coverage),a.contacts('google',{connections:[{names:[{displayName:'Taylor'}],emailAddresses:[{value:'owner@example.test'}]}]},coverage),a.contacts('microsoft',{value:[{displayName:'Taylor',emailAddresses:[{address:'owner@example.test'}]}]},coverage),...['google','todoist','microsoft'].map(provider=>a.tasks(provider,{items:[{title:'Visible task',notes:'Read-only notes',due:'2026-12-09'}]},coverage)),a.messages('slack',{messages:[{sender:'Taylor',text:'Visible message',timestamp:'10 AM'}]},coverage),a.messages('teams',{value:[{from:{user:{displayName:'Taylor'}},body:{content:'Visible message'},createdDateTime:'10 AM'}]},coverage),...['google','outlook'].map(provider=>a.calendar(provider,{date:'2026-12-09',timeZone:'America/Chicago',events:[{summary:'Visible event',start:'2026-12-09T10:00:00-06:00',end:'2026-12-09T11:00:00-06:00'}]},coverage))];
       const texts=[];for(const model of models){const instance=await registry.mount(host,model,{scope,isAuthorized:()=>scope.valid(),document,controls:()=>[]});const bounds=host.getBoundingClientRect();if(!host.textContent.trim()||bounds.width>innerWidth)throw Error('Content missing or clipped');texts.push({type:model.type,text:host.textContent});instance.dispose();if(host.textContent)throw Error('Disposal left protected text');}scope.invalidate();return texts;
     });
+    await page.addScriptTag({path:path.join(__dirname,'..','vendor','mammoth-1.13.0','mammoth.browser.min.js')});
+    await page.addScriptTag({path:path.join(__dirname,'..','staging-office-viewer.js')});
+    const binary=await page.evaluate(async docxBytes=>{
+      const scope=new JarvisViewerShell.Scope({identity:'binary-fixture',isAuthorized:()=>true}),registry=JarvisVisualRenderers.createRegistry(),host=document.getElementById('mount'),ref='r'.repeat(43),events=[];
+      const blob=new Blob([new Uint8Array(docxBytes)],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+      const doc=await registry.mount(host,{version:1,type:'document',title:'Word',resource:ref,coverage:{complete:true}},{scope,isAuthorized:()=>scope.valid(),resource:async()=>({blob,mime:blob.type})});const word=host.textContent;doc.dispose();
+      let images=0;for(const mime of ['image/png','image/jpeg','image/webp']){const canvas=document.createElement('canvas');canvas.width=20;canvas.height=20;canvas.getContext('2d').fillRect(0,0,20,20);const imageBlob=await new Promise(resolve=>canvas.toBlob(resolve,mime));const viewer=await registry.mount(host,{version:1,type:'image',title:'Synthetic image',resource:ref,coverage:{complete:true}},{scope,isAuthorized:()=>scope.valid(),resource:async()=>({blob:imageBlob,mime:imageBlob.type})});if(!host.querySelector('img')?.naturalWidth)throw Error('Image did not decode');images++;viewer.dispose();}
+      for(const [provider,data] of [['google',{files:[{name:'Shared folder',mimeType:'application/vnd.google-apps.folder',selection:ref}]}],['onedrive',{value:[{name:'Shared folder',folder:{},selection:ref}]}],['dropbox',{entries:[{name:'Shared folder','.tag':'folder',selection:ref}]}]]){const files=await registry.mount(host,JarvisVisualAdapters.files(provider,data,{coverage:{complete:true}}),{scope,isAuthorized:()=>scope.valid(),select:selected=>{if(selected!==ref)throw Error('Invalid selection');events.push('folder');}});host.querySelector('button').click();files.dispose();}
+      const media=await registry.mount(host,{version:1,type:'media',title:'Synthetic playback',resource:ref,coverage:{complete:true}},{scope,isAuthorized:()=>scope.valid(),openMedia:async()=>({play(){events.push('play');},pause(){events.push('pause');},close(){events.push('close');},active:true})});host.querySelector('button').click();media.dispose();scope.invalidate();return {word,images,events,remaining:host.textContent};
+    },[...readFileSync(path.join(__dirname,'fixtures','single-paragraph.docx'))]);
+    assert.match(binary.word,/Walking on imported air/);assert.equal(binary.images,3);assert.deepEqual(binary.events,['folder','folder','folder','play','close']);assert.equal(binary.remaining,'');
     assert.equal(reuse.length,13);for(const type of ['html','document','contacts','tasks','messages','calendar'])assert.ok(reuse.filter(row=>row.type===type).length>=2);
     assert.match(result.safe.text,/Newsletter/);assert.match(result.safe.text,/\[Image\]/);assert.equal(result.safe.scripts,0);assert.ok(result.safe.styles.every(v=>!/(url|var|foreign)/.test(v)));assert.equal(result.rendered,'Actual visible document');assert.equal(result.after,'');assert.equal(result.state,'disposed');assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);await page.close();
   }console.log('Universal shell: sanitized visible content, zero external resources, LOCK disposal at 600x600 and 480x480 passed.');}

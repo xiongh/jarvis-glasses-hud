@@ -7,7 +7,7 @@ const CACHE = `${CACHE_PREFIX}${BUILD_ID}`;
 // controls whose handlers have since been removed. The rest of the HUD remains
 // a complete, explicitly activated release cache.
 const CONNECTIONS_PATHS = new Set(['/staging-apps-connect', '/staging-apps-connect.html', '/staging-apps-connect.js']);
-const ASSETS = ['./', './index.html', './google-apps.html', './google-apps.js', './styles.css', './youtube-player.js', './auth-config.js', './unlock.html', './unlock.js', './connectors-config.js', './connectors.js', './app.js', './viewers/content.js', './viewers/adapters.js', './viewers/shell.js', './viewers/renderers.js', './viewers/styles.css', './weather.js', './openweather-logo.png', './input-diagnostics.js', './staging-passkey.html', './staging-passkey.js', './manifest.webmanifest', './staging-connections.webmanifest', './jarvis-connections-icon.svg', './release-manifest.json', './health.json'];
+const ASSETS = ['./', './index.html', './google-apps.html', './google-apps.js', './styles.css', './youtube-player.js', './auth-config.js', './unlock.html', './unlock.js', './connectors-config.js', './connectors.js', './app.js', './viewers/content.js', './viewers/adapters.js', './viewers/shell.js', './viewers/renderers.js', './viewers/delivery.js', './viewers/styles.css', './weather.js', './openweather-logo.png', './input-diagnostics.js', './staging-passkey.html', './staging-passkey.js', './manifest.webmanifest', './staging-connections.webmanifest', './jarvis-connections-icon.svg', './release-manifest.json', './health.json'];
 self.addEventListener('install', (event) => event.waitUntil((async () => {
   const cache = await caches.open(CACHE);
   try {

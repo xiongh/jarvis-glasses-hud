@@ -1029,6 +1029,7 @@
           if (!youtubeProgressTimer) youtubeProgressTimer = setInterval(() => { void saveYoutubeProgress(); }, 15_000);
         } else if (event.state === 'paused' || event.state === 'ended' || event.state === 'error') { clearYoutubeProgress(); void saveYoutubeProgress(); }
       } });
+      if (globalThis.JarvisVisualDelivery) youtubePlayer = globalThis.JarvisVisualDelivery.mediaAdapter(youtubePlayer);
       void youtubePlayer.load(video.videoId);
     };
     const loadYoutubeSection = async (section = youtubeState.section, append = false) => {
@@ -1138,17 +1139,17 @@
       if (appId === 'sheets') return { target: 'spreadsheet', number };
       return null;
     };
-    const documentPreviewResult = async (appId, command) => {
+    const documentPreviewResult = async (appId, command, signal) => {
       const selected = documentTarget(appId, command);
       if (!selected || !googleConnectors?.paired() || typeof googleConnectors.documentPreview !== 'function') return null;
       const timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'UTC'; } })();
       const view = googleAppViews[appId];
       const window = appId === 'sheets' && view?.sheetWindow ? view.sheetWindow : {};
-      const value = await googleConnectors.documentPreview({ ...selected, timeZone, ...window });
+      const value = await googleConnectors.documentPreview({ ...selected, timeZone, ...window, signal });
       if (value?.state === 'rendered' && value.viewer) return { content: value.viewer.text || '', status: 'completed', viewer: value.viewer, viewerStatus: { present: true, kind: value.receipt?.viewer || value.viewer.kind, textChars: value.receipt?.textChars || 0, blocks: value.receipt?.blocks || 0, rows: value.receipt?.rows || 0, tabs: value.receipt?.tabs || 0 } };
       if (value?.state === 'folder') return { content: (value.entries || []).map((entry) => `${entry.number}. ${entry.kind === 'folder' ? '[FOLDER] FOLDER' : 'FILE'} ${entry.number}`).join('\n'), status: 'completed', documentFolder: true };
-      if (value?.state === 'binary' && value?.format?.family === 'pdf' && typeof googleConnectors.documentRange === 'function') { const first = await googleConnectors.documentRange(selected.number, 0, 262144); if (first?.state === 'content' && first.mime === 'application/pdf' && first.start === 0 && Number.isSafeInteger(first.total)) return { content: '', status: 'completed', binary: { kind: 'pdf-range', number: selected.number, first: first.bytes, total: first.total, requestRange: (offset, length) => googleConnectors.documentRange(selected.number, offset, length) } }; return { content: '', status: first?.state === 'unavailable' ? 'temporary_error' : 'unsupported', ...(first?.diagnostic ? { transportDiagnostic: first.diagnostic } : {}) }; }
-      if (value?.state === 'binary' && typeof googleConnectors.documentContent === 'function') { const content = await googleConnectors.documentContent(selected.number); if (content?.state === 'content' && content.blob instanceof Blob) return { content: '', status: 'completed', binary: { blob: content.blob, mime: content.mime, total: content.total } }; return { content: '', status: ['too_large', 'unsupported', 'range_unsupported'].includes(content?.state) ? 'unsupported' : 'temporary_error' }; }
+      if (value?.state === 'binary' && value?.format?.family === 'pdf' && typeof googleConnectors.documentRange === 'function') { const first = await googleConnectors.documentRange(selected.number, 0, 262144, { signal }); if (first?.state === 'content' && first.mime === 'application/pdf' && first.start === 0 && Number.isSafeInteger(first.total)) return { content: '', status: 'completed', binary: { kind: 'pdf-range', number: selected.number, first: first.bytes, total: first.total, requestRange: (offset, length, options) => googleConnectors.documentRange(selected.number, offset, length, options) } }; return { content: '', status: first?.state === 'unavailable' ? 'temporary_error' : 'unsupported', ...(first?.diagnostic ? { transportDiagnostic: first.diagnostic } : {}) }; }
+      if (value?.state === 'binary' && typeof googleConnectors.documentContent === 'function') { const content = await googleConnectors.documentContent(selected.number, { signal }); if (content?.state === 'content' && content.blob instanceof Blob) return { content: '', status: 'completed', binary: { blob: content.blob, mime: content.mime, total: content.total } }; return { content: '', status: ['too_large', 'unsupported', 'range_unsupported'].includes(content?.state) ? 'unsupported' : 'temporary_error' }; }
       // A transport-successful selection with no viewer is a rendering
       // failure, not a completed document. Explicit supported failure states
       // remain visible; an otherwise unavailable payload retains the existing
@@ -1174,7 +1175,7 @@
         // devices, or expose a provider resource identifier.
         const performRead = async (signal) => {
           if (!googleConnectors?.paired()) await googleAppsActions.restore();
-          const documentPreview = detail ? await documentPreviewResult(appId, message) : null;
+          const documentPreview = detail ? await documentPreviewResult(appId, message, signal) : null;
           if (documentPreview) return documentPreview;
           if (googleConnectors?.paired()) return googleConnectors.runCommand(message, { structured: true, signal });
           if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return null; }
@@ -1425,9 +1426,10 @@
                   const mime = String(view.binary.mime || '').toLowerCase();
                   if (view.binary.kind === 'pdf-range') { if (!globalThis.JarvisPdfPreview?.renderRange) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.renderRange) throw new Error('PDF renderer unavailable'); const renderer = await globalThis.JarvisPdfPreview.renderRange(view.binary, binary); view.binary.dispose = () => renderer.dispose(); }
                   else if (mime === 'application/pdf') { if (!globalThis.JarvisPdfPreview?.render) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.render) throw new Error('PDF renderer unavailable'); const renderer = await globalThis.JarvisPdfPreview.render(view.binary.blob, binary); view.binary.dispose = () => renderer.dispose(); }
+                  else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && visualRegistry) { const ref='document-'+crypto.randomUUID().replaceAll('-',''); await mountVisual(binary,{version:1,type:'document',title:'Document',resource:ref,mime,coverage:{complete:false,limitation:'Read-only document preview.'}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};}}); }
                   else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && globalThis.JarvisOfficePreview?.renderDocx) await globalThis.JarvisOfficePreview.renderDocx(view.binary.blob, binary);
                   else if (['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet'].includes(mime) && globalThis.JarvisOfficePreview?.renderWorkbook) await globalThis.JarvisOfficePreview.renderWorkbook(view.binary.blob, binary);
-                  else if (/^image\/(?:jpeg|png|gif|webp)$/.test(mime)) { const image = document.createElement('img'); image.className = 'document-test-image'; image.alt = 'Authorized read-only image preview'; image.src = URL.createObjectURL(view.binary.blob); binary.replaceChildren(image); }
+                  else if (/^image\/(?:jpeg|png|gif|webp)$/.test(mime) && visualRegistry) { const ref='image-'+crypto.randomUUID().replaceAll('-',''); await mountVisual(binary,{version:1,type:'image',title:'Image',resource:ref,mime,coverage:{complete:true}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};}}); }
                   else if (/^text\/(?:plain|markdown|csv|tab-separated-values)$/.test(mime)) { const text = await view.binary.blob.text(); binary.replaceChildren(make('pre', 'google-viewer-line', text.slice(0, 120000))); }
                   else throw new Error('Unsupported safe document renderer');
                   binary.focus?.({ preventScroll: true }); recordVisibleViewer(binary);

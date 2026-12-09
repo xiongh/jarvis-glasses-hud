@@ -77,3 +77,30 @@ files are preserved. No Connect/Auth Worker deployment has been made.
 - Provider previews remain labelled partial. Complete provider pagination,
   attachment loading and final content traversal/resource gates remain Stages 4-6;
   no renderer is marked fully COMPLETE on the basis of short fixture success.
+
+## Stage 4 checkpoint
+
+- Owner explicitly chose KEEP DRIVE AND SHEETS LAUNCHERS DISABLED. This overrides
+  conditional reactivation: neither tile may be enabled by this implementation.
+  Their framework paths are exercised through synthetic/authorized test adapters.
+- Shared file/folder renderer handles provider-shaped metadata and opaque
+  selection callbacks; bounded owner-scoped history/breadcrumb and Back APIs.
+- Shared image renderer validates signatures/dimensions/pixels before decoding,
+  supports bounded zoom, revokes Blob URLs and removes image resources on disposal.
+- Common media capability adapter wraps the existing YouTube controller without
+  replacing it; the registry also accepts a synthetic media provider. Unsupported
+  controls are disabled; close/LOCK stops playback. No Spotify or DRM changes.
+- Delivery validates exact ranges, MIME, content signatures, aggregate byte/request
+  budgets, bounded LRU cache and owner scope before/after each async read. Existing
+  device binary transport now accepts AbortSignal and validates streamed length,
+  actual Content-Range offsets and totals through one bounded client implementation.
+- Office preflight verifies actual decompressed stream byte counts against central
+  directory declarations, expanded-size/entry/path limits and time cancellation.
+  Malicious size metadata cannot turn a small ZIP into an unbounded parser input.
+- Actual shared DOCX rendering, PNG/JPEG/WEBP decoding, three provider-shaped folder
+  lists and media cleanup exercised at both display sizes. DS deflate-raw support
+  is verified in current Chromium; glasses compatibility remains owner acceptance.
+- 150 unit tests; shared-viewer, enabled Google, Slack and existing Office browser
+  tests pass. Publication audit 38 assets passes. No deployment yet.
+- Next: shared PDF and spreadsheet registration, bounded continuation engine,
+  meaningful large-file/grid tests, then full release/security/compatibility gates.

@@ -1,15 +1,15 @@
-(function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./content'):root.JarvisVisualContent,typeof module==='object'&&module.exports?require('./shell'):root.JarvisViewerShell);if(typeof module==='object'&&module.exports)module.exports=api;else root.JarvisVisualRenderers=api;}(globalThis,function(content,shell){
+(function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./content'):root.JarvisVisualContent,typeof module==='object'&&module.exports?require('./shell'):root.JarvisViewerShell,typeof module==='object'&&module.exports?require('./delivery'):root.JarvisVisualDelivery);if(typeof module==='object'&&module.exports)module.exports=api;else root.JarvisVisualRenderers=api;}(globalThis,function(content,shell,delivery){
   'use strict';
   function createRegistry(options={}){
     const registry=new content.Registry(),node=shell.node;
-    function create(draw){return {mount(host,initial,context){
+    function create(draw){return {async mount(host,initial,context){
       let disposed=false,model=initial;const doc=host.ownerDocument,resources=new Set();host.dataset.universalReader='true';host.classList.add('universal-content');host.tabIndex=0;
       const clear=()=>{for(const dispose of resources){try{dispose();}catch{}}resources.clear();host.replaceChildren();};
       const authorized=()=>!disposed&&context.isAuthorized()&&context.scope?.valid()!==false;
       const select=ref=>{if(authorized())context.select?.(ref);};
-      const render=()=>{if(!authorized())throw Error('SESSION_UNAVAILABLE');clear();draw({host,model,context,doc,select,resources,node});if(!model.coverage.complete)host.append(node(doc,'p','universal-partial',model.coverage.limitation||'More content available.'));};
-      const instance={empty:!(initial.items?.length||initial.blocks?.length||initial.html),scrollElement:host,update(value){const next=content.validate(value);if(next.type!==model.type)throw Error('CONTENT_TYPE_UNSUPPORTED');model=next;render();},async refresh(){if(!authorized())throw Error('SESSION_UNAVAILABLE');const next=await context.refresh?.();if(next)instance.update(next);},navigate(event){return shell.navigation(event,{reader:host,controls:[...(context.controls?.()||host.parentElement?.querySelectorAll('[data-app-focus]')||[])].filter(n=>n!==host),onBack:context.onBack,onBoundary:context.onBoundary});},dispose(){if(disposed)return;context.scope?.remember(context.key||model.type,host);disposed=true;clear();unregister?.();delete host.jarvisViewer;}};
-      let unregister=context.scope?.register(()=>instance.dispose());host.jarvisViewer=instance;render();context.scope?.restore(context.key||model.type,host);return instance;
+      const render=async()=>{if(!authorized())throw Error('SESSION_UNAVAILABLE');clear();await draw({host,model,context,doc,select,resources,node});if(!authorized()){clear();throw Error('SESSION_UNAVAILABLE');}if(!model.coverage.complete)host.append(node(doc,'p','universal-partial',model.coverage.limitation||'More content available.'));};
+      const instance={empty:!(initial.items?.length||initial.blocks?.length||initial.html),scrollElement:host,update(value){const next=content.validate(value);if(next.type!==model.type)throw Error('CONTENT_TYPE_UNSUPPORTED');model=next;return render();},async refresh(){if(!authorized())throw Error('SESSION_UNAVAILABLE');const next=await context.refresh?.();if(next)await instance.update(next);},navigate(event){return shell.navigation(event,{reader:instance.scrollElement,controls:[...(context.controls?.()||host.parentElement?.querySelectorAll('[data-app-focus]')||[])].filter(n=>n!==host),onBack:context.onBack,onBoundary:context.onBoundary});},dispose(){if(disposed)return;context.scope?.remember(context.key||model.type,host);disposed=true;clear();unregister?.();delete host.jarvisViewer;}};
+      let unregister=context.scope?.register(()=>instance.dispose());host.jarvisViewer=instance;try{await render();}catch(error){instance.dispose();throw error;}context.scope?.restore(context.key||model.type,host);return instance;
     }};}
     function blocks({host,model,doc,node}){
       for(const block of model.blocks||[]){let item;
@@ -21,7 +21,14 @@
         host.append(item);
       }
     }
-    registry.register('document',create(args=>{
+    registry.register('document',create(async args=>{
+      if(args.model.resource){
+        const value=await args.context.scope.request('document:'+args.model.resource,signal=>shell.authorizedBlob(args.context,args.model.resource,{signal,mimes:['application/vnd.openxmlformats-officedocument.wordprocessingml.document']}));
+        await args.context.scope.request('archive:'+args.model.resource,async signal=>delivery.verifyArchive(await value.blob.arrayBuffer(),{signal}));
+        if(!args.context.isAuthorized())throw Error('SESSION_UNAVAILABLE');
+        const office=options.office||globalThis.JarvisOfficePreview;if(!office?.renderDocx)throw Error('DOCUMENT_PARSER_UNAVAILABLE');
+        await office.renderDocx(value.blob,args.host);return;
+      }
       args.host.append(node(args.doc,'h2','google-viewer-title',args.model.title));blocks(args);
       for(const item of args.model.items||[])args.host.append(node(args.doc,'h3','google-viewer-heading',item.title||''),node(args.doc,'p','google-viewer-paragraph',item.text||''));
     }));
@@ -70,6 +77,25 @@
       let nowMinutes=-1;try{const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:model.timeZone,hourCycle:'h23',hour:'2-digit',minute:'2-digit',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));if(parts.year+'-'+parts.month+'-'+parts.day===model.date)nowMinutes=Number(parts.hour)*60+Number(parts.minute);}catch{}
       if(nowMinutes>=0&&calendar.displayTime){const now=node(doc,'span','calendar-now','NOW · '+calendar.displayTime(new Date().toISOString(),model.timeZone));now.style.top=nowMinutes/14.4+'%';timeline.append(now);}
       day.append(timeline);host.append(day);queueMicrotask(()=>{if(context.isAuthorized()&&host.isConnected)(timeline.querySelector(nowMinutes>=0?'.calendar-now':'.calendar-event'))?.scrollIntoView?.({block:'center',behavior:'auto'});});
+    }));
+    registry.register('files',create(({host,model,doc,select,context})=>{
+      host.append(node(doc,'h2','google-viewer-title',model.title));
+      if(context.history){const trail=node(doc,'nav','universal-breadcrumbs');trail.setAttribute('aria-label','Folder breadcrumbs');for(const entry of context.history.trail){const link=node(doc,'button','action',entry.title);link.dataset.appFocus='true';link.addEventListener('click',()=>select(entry.ref));trail.append(link);}host.append(trail);}
+      for(const item of model.items||[]){const row=node(doc,'button','action',(item.kind==='folder'?'▸ ':'')+item.title);row.type='button';row.dataset.appFocus='true';row.disabled=!item.ref;row.addEventListener('click',()=>select(item.ref));host.append(row);if(item.mime||item.size!==undefined)host.append(node(doc,'p','copy',[item.mime,item.size!==undefined?item.size+' bytes':''].filter(Boolean).join(' · ')));}
+    }));
+    registry.register('image',create(async({host,model,context,doc,resources})=>{
+      const value=await context.scope.request('image:'+model.resource,signal=>shell.authorizedBlob(context,model.resource,{signal,maxBytes:8388608,mimes:['image/jpeg','image/png','image/gif','image/webp']}));
+      const bytes=new Uint8Array(await value.blob.slice(0,262144).arrayBuffer());delivery.imageDimensions(bytes,value.mime);
+      if(!context.isAuthorized())throw Error('SESSION_UNAVAILABLE');const url=URL.createObjectURL(value.blob),image=doc.createElement('img');resources.add(()=>URL.revokeObjectURL(url));image.alt=model.title;image.className='document-test-image';image.src=url;
+      await image.decode();if(!context.isAuthorized()){image.removeAttribute('src');throw Error('SESSION_UNAVAILABLE');}
+      image.style.maxHeight='none';image.style.transformOrigin='top left';let zoom=1;
+      const controls=node(doc,'div','universal-controls');for(const [label,delta] of [['ZOOM OUT',-.25],['ZOOM IN',.25]]){const button=node(doc,'button','action',label);button.dataset.appFocus='true';button.addEventListener('click',()=>{if(context.isAuthorized()){zoom=Math.max(.5,Math.min(3,zoom+delta));image.style.width=Math.round(zoom*100)+'%';image.style.maxWidth='none';}});controls.append(button);}
+      host.append(image,controls);resources.add(()=>{image.removeAttribute('src');image.remove();});
+    }));
+    registry.register('media',create(async({host,model,context,doc,resources})=>{
+      if(typeof context.openMedia!=='function')throw Error('MEDIA_PROVIDER_UNAVAILABLE');const controller=delivery.mediaAdapter(await context.openMedia(model.resource,host));resources.add(()=>controller.close());
+      if(!context.isAuthorized()){controller.close();throw Error('SESSION_UNAVAILABLE');}
+      for(const [label,method,args] of [['PLAY','play',()=>[]],['PAUSE','pause',()=>[]],['SEEK BACK','seek',()=>[Math.max(0,(controller.position?.()||0)-30)]],['SEEK FORWARD','seek',()=>[(controller.position?.()||0)+30]],['VOLUME DOWN','setVolume',()=>[Math.max(0,(controller.volume?.()??100)-10)]],['VOLUME UP','setVolume',()=>[Math.min(100,(controller.volume?.()??100)+10)]],['CLOSE','close',()=>[]]]){const button=node(doc,'button','action',label);button.dataset.appFocus='true';button.disabled=method!=='close'&&!controller.capabilities.includes(method);button.addEventListener('click',()=>{if(context.isAuthorized())controller[method]?.(...args());});host.append(button);}
     }));
     return registry;
   }

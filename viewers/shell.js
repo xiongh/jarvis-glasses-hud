@@ -65,6 +65,21 @@
     async refresh(){if(this.disposed)return;try{this.setState('loading');if(this.context.refresh){const input=await this.context.scope.request('refresh:'+(this.context.key||'viewer'),signal=>this.context.refresh({signal}));if(!this.disposed)await this.show(this.context.registry,input);}else{await this.instance?.refresh();if(!this.disposed)this.setState('ready');}}catch{if(!this.disposed)this.setState(this.context.scope.valid()?'error':'expired');}}
     dispose(){if(this.disposed)return;this.context.scope.remember(this.context.key||this.model?.type||'viewer',this.reader);this.disposed=true;this.generation++;this.state='disposed';this.unregister?.();this.root.removeEventListener('keydown',this.key);this.context.scope.cancel('refresh:'+(this.context.key||'viewer'));Promise.resolve(this.instance?.dispose()).catch(()=>{});for(const release of this.resources){try{release();}catch{}}this.resources.clear();this.reader.replaceChildren();this.root.remove();}
   }
+  class History {
+    constructor(scope,{maxEntries=8,maxBytes=1048576}={}){this.scope=scope;this.maxEntries=maxEntries;this.maxBytes=maxBytes;this.stack=[];this.current=null;this.epoch=0;this.unregister=scope.register(()=>this.dispose());}
+    async open(ref,load){
+      content.reference(ref);const epoch=++this.epoch;
+      const next=content.validate(await this.scope.request('open:'+ref,signal=>load(ref,{signal})));
+      if(epoch!==this.epoch||!this.scope.valid())throw error('SESSION_UNAVAILABLE');
+      const proposed=[...this.stack,...(this.current?[this.current]:[])];
+      while(proposed.length>this.maxEntries)proposed.shift();
+      while(proposed.length&&JSON.stringify(proposed).length+JSON.stringify(next).length>this.maxBytes)proposed.shift();
+      this.stack=proposed;this.current={ref,model:next};return next;
+    }
+    back(){if(!this.scope.valid())throw error('SESSION_UNAVAILABLE');this.epoch++;if(!this.stack.length)return null;this.current=this.stack.pop();return content.validate(this.current.model);}
+    get trail(){return [...this.stack,...(this.current?[this.current]:[])].map(entry=>({ref:entry.ref,title:entry.model.title}));}
+    dispose(){this.epoch++;this.stack=[];this.current=null;this.unregister?.();}
+  }
   const safeTags=new Set(['DIV','SPAN','P','BR','H1','H2','H3','H4','H5','H6','STRONG','B','EM','I','U','UL','OL','LI','TABLE','THEAD','TBODY','TR','TD','TH','A','BLOCKQUOTE']);
   const dropTags=new Set(['SCRIPT','STYLE','FORM','INPUT','BUTTON','IFRAME','OBJECT','EMBED','SVG','MATH','LINK','META','BASE','TEMPLATE','NOSCRIPT','VIDEO','AUDIO']);
   function sanitizeHtml(document,html){
@@ -91,5 +106,5 @@
     const value=await context.resource(ref,{signal});if(!context.scope.valid()||signal?.aborted)throw error('SESSION_UNAVAILABLE');
     if(!(value?.blob instanceof Blob)||value.blob.size>maxBytes||!mimes.includes(value.mime)||value.blob.type!==value.mime)throw error('RESOURCE_FORMAT_INVALID');return value;
   }
-  return Object.freeze({Scope,Shell,STATES,navigation,node,sanitizeHtml,authorizedBlob});
+  return Object.freeze({Scope,Shell,History,STATES,navigation,node,sanitizeHtml,authorizedBlob});
 }));

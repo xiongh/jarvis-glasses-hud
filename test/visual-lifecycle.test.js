@@ -1,4 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),{Scope,authorizedBlob}=require('../viewers/shell');
+test('folder history is bounded, owner-scoped and revoked without a provider request on Back',async()=>{
+  const {History}=require('../viewers/shell'),scope=new Scope({identity:'folder-owner',isAuthorized:()=>true}),history=new History(scope,{maxEntries:2});let calls=0;
+  const load=async ref=>{calls++;return {version:1,type:'files',title:ref.at(-1),items:[],coverage:{complete:true}};};
+  for(const suffix of ['a','b','c','d'])await history.open('r'.repeat(42)+suffix,load);
+  assert.equal(history.trail.length,3);assert.equal(history.back().title,'c');assert.equal(calls,4);scope.invalidate();assert.equal(history.trail.length,0);assert.throws(()=>history.back(),/SESSION/);
+});
 test('LOCK cancels pending reads, disposes content and cannot accept a late response',async()=>{
   const scope=new Scope({identity:'owner-a:session-1',isAuthorized:()=>true});let resolve,disposed=0,signal;
   scope.register(()=>disposed++);const result=scope.request('read',s=>{signal=s;return new Promise(r=>resolve=r);});await Promise.resolve();scope.invalidate();resolve({private:'late'});await assert.rejects(result,/CANCELLED|UNAVAILABLE/);assert.equal(signal.aborted,true);assert.equal(disposed,1);assert.equal(scope.positions.size,0);await assert.rejects(scope.request('read',()=>({})),/SESSION/);
