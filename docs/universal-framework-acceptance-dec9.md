@@ -1,8 +1,42 @@
-# Universal App Framework — physical acceptance pending
+# Universal App Framework — COMPLETE — OWNER VERIFIED
 
 Staging: https://jarvis-hud-staging.hlao-xiong.workers.dev/
 Expected build: f25d03792f4b (full f25d03792f4bcc485488012b4a2700c3bacbee6c).
-No owner physical result is recorded for this release.
+Owner confirmation received December 9, 2026. The original framework phase is
+closed within the approved scope. Evidence below is the owner's report, not a
+claim that Codex performed the physical tests.
+
+## Owner-confirmed results — nine of nine PASS
+
+1. Correct staging build after CHECK UPDATES / RELOAD LATEST — PASS.
+2. Gmail content display and scrolling — PASS.
+3. Calendar events and details — PASS.
+4. Contacts list and individual contact details — PASS.
+5. Docs/Word content, formatting and scrolling — PASS.
+6. Tasks list and details — PASS.
+7. Slack messages, scrolling, Refresh and Back — PASS.
+8. Neural Band navigation, focus, scrolling, Back and Main Menu — PASS.
+9. Manual LOCK and phone logout protected-content cleanup and reauthorization — PASS.
+
+## Acceptance boundary
+
+All 14 reusable framework components and all six development stages are complete
+within the approved scope. This is framework-wide owner acceptance, not physical
+acceptance of every viewer, format or provider. Drive and Sheets launcher tiles
+MUST remain disabled. PDF/scanned-PDF and spreadsheet-through-row-1000 evidence
+is automated only; no new physical acceptance is claimed for those viewers.
+
+Long emails may use semantic formatting; unsafe images remain placeholders;
+resource/memory limits remain enforced. New providers require reviewed adapters.
+External writes and live external webhook subscriptions remain disabled.
+Production and credentials remain unchanged; no paid services are authorized.
+No new development phase or launcher reactivation is authorized by this closure.
+
+## Original pre-acceptance checklist (historical)
+
+Retained for recovery and future regression testing. The owner's confirmed
+physical evidence is limited to the nine results above; this older checklist
+must not be treated as proof of additional tests.
 
 1. Use CHECK UPDATES / RELOAD LATEST and verify buildf25d03792f4b. Use the normal
    phone-approved unlock. No new pairing, Google login or code should be required.

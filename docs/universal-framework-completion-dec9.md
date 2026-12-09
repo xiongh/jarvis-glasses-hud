@@ -1,8 +1,10 @@
 # Universal App Framework completion audit — December 9, 2026
 
-Status: IMPLEMENTED AND AUTOMATED-STAGING VALIDATED; physical owner acceptance pending.
+Status: COMPLETE — OWNER VERIFIED within the approved scope.
+Owner confirmation: December 9, 2026, staging build f25d03792f4b; all nine
+reported physical acceptance checks passed. See the acceptance record for exact scope.
 The 14 reusable component requirements are COMPLETE within this implementation
-scope (14/14 =100%). This is not owner-verified closure. Drive and Sheets launcher
+scope (14/14 = 100%). Framework-wide owner acceptance is now recorded. Drive and Sheets launcher
 availability remains OFF by explicit owner direction; this work does not reverse
 that restriction. Provider connections and future application integrations are
 separate from the renderer framework.
@@ -15,8 +17,9 @@ separate from the renderer framework.
 4. File/image/media and authorized delivery interfaces: complete, checkpointff47fa7.
 5. PDF, virtual grid and continuation: complete, checkpoints8895e05 and98e3d9f;
    compatible content backend44b6117; executed continuous-grid gate89ef071.
-6. Full regression and staging verification: automated acceptance complete;
-   physical acceptance remains pending. This record is the recovery checkpoint.
+6. Full integration and final acceptance: COMPLETE — OWNER VERIFIED within the
+   approved scope. All nine owner-reported checks passed on December 9, 2026.
+   PDF and spreadsheet viewer evidence remains automated, not physical acceptance.
 
 ## Component inventory and completion checklist
 
@@ -39,7 +42,7 @@ contract. Existing native outer app layouts are intentionally retained.
 |9|Tasks — COMPLETE|register('tasks'), adapters.tasks/legacyGoogle; Google/Calendar tasks, synthetic Microsoft To Do/Todoist|Read-only details/due/status/groups and common paging. No external mutations.|
 |10|Messages — COMPLETE|register('messages'), adapters.messages; actual Slack reader and synthetic Teams|Shared body/sender/time/thread/attachment model; existing Slack channel shell and transparent appearance preserved. Fields unavailable from a provider are not fabricated.|
 |11|Files/folders — COMPLETE|register('files'), adapters.files, Shell.History; Drive/OneDrive/Dropbox-shaped fixtures|Opaque selection, breadcrumbs, bounded history/Back, common continuation; caller supplies existing authorized selection loader. No new OneDrive/Dropbox connection; paused Drive native launcher unchanged.|
-|12|Navigation/scrolling — COMPLETE|Shell.navigation, Scope.remember/restore, renderer.navigate; shared content and grid/PDF controls|600x600/480x480; focus entry/exit, nested axes, Back/Refresh/Main Menu and LOCK tested. Actual Neural Band physical verification pending.|
+|12|Navigation/scrolling — COMPLETE|Shell.navigation, Scope.remember/restore, renderer.navigate; shared content and grid/PDF controls|600x600/480x480; focus entry/exit, nested axes, Back/Refresh/Main Menu and LOCK tested. Neural Band physical navigation passed in the nine owner-confirmed checks.|
 |13|Loading/errors — COMPLETE|Shell.Shell/STATES, Scope.request; all registered types|Loading/ready/empty/incremental/error/unauthorized/expired/unsupported/cancelled/disposed; deduplication, timeout, safe errors, stale/LOCK cleanup.|
 |14|Incremental loading — COMPLETE|Pagination.Pages/grid, Delivery.range, common renderer loadPage interface|Documents, email, contacts, tasks, messages and file paging executed; range delivery and grid windows; backward cache, cancellation and explicit end. Connector-specific authorized provider cursor loaders remain provider-adapter work, not new visual components.|
 
@@ -128,16 +131,20 @@ credentials, pairing, scopes, session lifetimes and deployment not modified.
 
 ## Limitations and physical acceptance
 
-Only existing approved transports and synthetic providers were used for new
-full-content validation. No new live provider connection or authenticated owner
+Automated full-content validation used existing approved transports and synthetic
+provider responses. The owner subsequently confirmed the nine physical checks
+recorded in the acceptance record for the enabled applications. No new live provider connection or authenticated owner
 session was fabricated. Physical PDF/grid acceptance is deferred while those
 launcher tiles are disabled. New provider adapters may expose only bounded tool
 previews until their own reviewed content endpoint exists. Rich formatting varies
 by format; remote/embedded images may remain safe placeholders. Large resource
 limits can stop a document with an explicit error; there is no unlimited-file claim.
 
-Follow universal-framework-acceptance-dec9.md. Do not mark OWNER VERIFIED or close
-the roadmap acceptance milestone until the owner confirms the deployed behavior.
+Owner confirmation is now recorded in universal-framework-acceptance-dec9.md.
+The original Universal App Framework phase is CLOSED — COMPLETE — OWNER VERIFIED
+within the approved scope. This does not grant individual physical acceptance to
+disabled Drive/Sheets, PDF or spreadsheet viewers, or activate new providers.
+The separate application integration roadmap remains OPEN.
 
 ## Recovery
 
