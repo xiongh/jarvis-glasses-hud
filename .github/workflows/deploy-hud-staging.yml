@@ -44,6 +44,8 @@ jobs:
           SLACK_TEST_WIDTH=480 SLACK_TEST_HEIGHT=480 node test/slack-browser.playwright.cjs
           node test/app-management-browser.playwright.cjs
           APPS_TEST_WIDTH=480 APPS_TEST_HEIGHT=480 node test/app-management-browser.playwright.cjs
+          node test/youtube-managed.playwright.cjs
+          APPS_TEST_WIDTH=480 APPS_TEST_HEIGHT=480 node test/youtube-managed.playwright.cjs
           node test/office-viewer.playwright.cjs
           node scripts/deploy-unified-staging.cjs --source .
       - name: Deploy and verify Cloudflare staging release
