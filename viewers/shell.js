@@ -31,7 +31,7 @@
     if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(key))return false;
     const vertical=['ArrowUp','ArrowDown'].includes(key),direction=['ArrowUp','ArrowLeft'].includes(key)?-1:1;
     const position=vertical?'scrollTop':'scrollLeft',size=vertical?'clientHeight':'clientWidth',extent=vertical?'scrollHeight':'scrollWidth';
-    if(reader&&reader.contains(reader.ownerDocument.activeElement)){
+    if(reader&&reader.contains(reader.ownerDocument.activeElement)&&!reader.ownerDocument.activeElement.matches?.('button,input,select,textarea,a')){
       event.preventDefault();const boundary=direction<0?reader[position]<=1:reader[position]+reader[size]>=reader[extent]-1;
       if(!boundary){reader[position]+=direction*Math.max(64,reader[size]*.72);return true;}
       if(onBoundary?.({axis:vertical?'row':'column',direction})===true)return true;

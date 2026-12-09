@@ -7,7 +7,7 @@ const {chromium}=require('playwright');
     const page=await browser.newPage({viewport:{width:size,height:size}}),errors=[],requests=[];
     page.on('pageerror',error=>errors.push(error.message));await page.route('**/*',route=>{requests.push(route.request().url());return route.abort();});
     await page.setContent('<main id="mount"></main>');
-    for(const file of ['content','adapters','shell','delivery','renderers'])await page.addScriptTag({path:path.join(__dirname,'..','viewers',file+'.js')});
+    for(const file of ['content','adapters','shell','delivery','pagination','renderers'])await page.addScriptTag({path:path.join(__dirname,'..','viewers',file+'.js')});
     const result=await page.evaluate(async()=>{
       const api=JarvisViewerShell,root=document.getElementById('mount');let active=true;
       const scope=new api.Scope({identity:'synthetic-owner-a',isAuthorized:()=>active});
@@ -37,6 +37,17 @@ const {chromium}=require('playwright');
       const media=await registry.mount(host,{version:1,type:'media',title:'Synthetic playback',resource:ref,coverage:{complete:true}},{scope,isAuthorized:()=>scope.valid(),openMedia:async()=>({play(){events.push('play');},pause(){events.push('pause');},close(){events.push('close');},active:true})});host.querySelector('button').click();media.dispose();scope.invalidate();return {word,images,events,remaining:host.textContent};
     },[...readFileSync(path.join(__dirname,'fixtures','single-paragraph.docx'))]);
     assert.match(binary.word,/Walking on imported air/);assert.equal(binary.images,3);assert.deepEqual(binary.events,['folder','folder','folder','play','close']);assert.equal(binary.remaining,'');
+    const traversal=await page.evaluate(async()=>{
+      const scope=new JarvisViewerShell.Scope({identity:'paged-content',isAuthorized:()=>true}),registry=JarvisVisualRenderers.createRegistry(),host=document.getElementById('mount');
+      const model=page=>({version:1,type:'document',title:'Long document',blocks:[{kind:'paragraph',text:'Visible page '+page}],coverage:{complete:page===19},continuation:page===19?{end:true}:{next:'p'.repeat(40)+String(page+1).padStart(3,'0'),end:false}});
+      const instance=await registry.mount(host,model(0),{scope,isAuthorized:()=>scope.valid(),loadPage:async cursor=>model(Number(cursor.slice(-3)))});window.pageFixture={scope,instance};return host.textContent;
+    });assert.match(traversal,/Visible page 0/);
+    for(let pageIndex=1;pageIndex<20;pageIndex++){await page.getByRole('button',{name:'MORE CONTENT',exact:true}).click();await page.getByText('Visible page '+pageIndex,{exact:true}).waitFor();}
+    assert.equal(await page.getByRole('button',{name:'MORE CONTENT',exact:true}).isDisabled(),true);await page.getByRole('button',{name:'PREVIOUS CONTENT',exact:true}).click();await page.getByText('Visible page 18',{exact:true}).waitFor();await page.evaluate(()=>pageFixture.scope.invalidate());
+    for(const type of ['html','contacts','tasks','messages','files']){
+      await page.evaluate(async type=>{const scope=new JarvisViewerShell.Scope({identity:'page-'+type,isAuthorized:()=>true}),host=document.getElementById('mount'),registry=JarvisVisualRenderers.createRegistry();const model=next=>({version:1,type,title:'Paged '+type,...(type==='html'?{blocks:[{kind:'paragraph',text:next?'Last visible item':'First visible item'}]}:{items:[{title:next?'Last visible item':'First visible item',text:next?'Last visible item':'First visible item'}]}),coverage:{complete:next},continuation:next?{end:true}:{next:'next-content-page-00001',end:false}});window.incremental=await registry.mount(host,model(false),{scope,isAuthorized:()=>scope.valid(),loadPage:async()=>model(true)});},type);
+      await page.getByRole('button',{name:'MORE CONTENT',exact:true}).click();await page.getByText('Last visible item',{exact:true}).first().waitFor();await page.getByRole('button',{name:'PREVIOUS CONTENT',exact:true}).click();await page.getByText('First visible item',{exact:true}).first().waitFor();await page.evaluate(()=>window.incremental.dispose());
+    }
     assert.equal(reuse.length,13);for(const type of ['html','document','contacts','tasks','messages','calendar'])assert.ok(reuse.filter(row=>row.type===type).length>=2);
     assert.match(result.safe.text,/Newsletter/);assert.match(result.safe.text,/\[Image\]/);assert.equal(result.safe.scripts,0);assert.ok(result.safe.styles.every(v=>!/(url|var|foreign)/.test(v)));assert.equal(result.rendered,'Actual visible document');assert.equal(result.after,'');assert.equal(result.state,'disposed');assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);await page.close();
   }console.log('Universal shell: sanitized visible content, zero external resources, LOCK disposal at 600x600 and 480x480 passed.');}

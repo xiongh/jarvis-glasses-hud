@@ -7,7 +7,7 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
 (async()=>{
   const browser=await chromium.launch({headless:true});
   try{
-    const page=await browser.newPage({viewport:{width:600,height:600}}),errors=[];
+    const page=await browser.newPage({viewport:{width:Number(process.env.SLACK_TEST_WIDTH||600),height:Number(process.env.SLACK_TEST_HEIGHT||600)}}),errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await page.route(origin+'/**',async route=>{
       const path=new URL(route.request().url()).pathname.slice(1)||'index.html';

@@ -18,7 +18,7 @@
     const converted = await globalThis.mammoth.convertToHtml({ arrayBuffer: await blob.arrayBuffer() }, { convertImage: globalThis.mammoth.images.inline(() => Promise.resolve({ src: '' })) });
     const parsed = new DOMParser().parseFromString(converted.value || '', 'text/html');
     const shell = document.createElement('article'); shell.className = 'google-viewer google-viewer-document'; shell.tabIndex = 0; shell.setAttribute('aria-label', 'Read-only DOCX preview');
-    for (const node of parsed.body.childNodes) { const safe = node.nodeType === Node.TEXT_NODE ? document.createElement('p') : safeNode(node); if (node.nodeType === Node.TEXT_NODE) safe.textContent = clean(node.textContent, 1000); if (safe?.textContent?.trim()) shell.append(safe); }
+    for (const node of parsed.body.childNodes) { const safe = node.nodeType === Node.TEXT_NODE ? document.createElement('p') : safeNode(node); if (node.nodeType === Node.TEXT_NODE) safe.textContent = clean(node.textContent, 1000000); if (safe?.textContent?.trim()) shell.append(safe); }
     if (!shell.childElementCount) throw new Error('No safe readable DOCX content was found.');
     mount.replaceChildren(shell); shell.focus({ preventScroll: true }); return 'DOCX preview opened';
   }

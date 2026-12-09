@@ -17,3 +17,9 @@ test('contacts, tasks, messages and file adapters preserve typed information wit
   for(const [provider,data] of [['google',{files:[{name:'Folder',mimeType:'application/vnd.google-apps.folder'}]}],['onedrive',{value:[{name:'Folder',folder:{}}]}],['dropbox',{entries:[{name:'Folder','.tag':'folder'}]}]])assert.equal(a.files(provider,data).items[0].kind,'folder');
   assert.throws(()=>a.files('google',{files:[{name:'x',selection:'https://foreign.test'}]}),/REFERENCE/);
 });
+
+test('shared calendar retains provider-neutral location and contacts retain structured postal addresses',()=>{
+ const calendar=a.calendar('outlook',{events:[{subject:'Office',location:{displayName:'Room 3'},start:{dateTime:'2026-12-09T10:00:00Z'}}]});assert.equal(calendar.items[0].location,'Room 3');
+ const contacts=a.contacts('microsoft',{value:[{displayName:'Taylor',businessAddress:{street:'1 Main',city:'Example',postalCode:'12345'}}]});assert.equal(contacts.items[0].addresses[0],'1 Main, Example, 12345');
+ const email=a.legacyGoogle({email:{subject:'Long',from:'Sender',to:'Owner',date:'Now',body:'Visible',blocks:[{kind:'paragraph',text:'Visible'}],pagination:{startBlock:0,totalBlocks:51,nextBlock:50,complete:false}}});assert.equal(email.continuation.next,'email-block-0000000050');assert.equal(email.coverage.complete,false);
+});

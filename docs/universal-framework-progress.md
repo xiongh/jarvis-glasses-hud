@@ -136,3 +136,39 @@ files are preserved. No Connect/Auth Worker deployment has been made.
   requirements complete yet based solely on synthetic large-content successes.
 - Separate backend worktree jarvis-main-universal-viewer-delivery created from
   2a40ded for additive content-only changes; Auth/Connect source/config unchanged.
+
+## Stage 5 completed implementation checkpoint (December 9)
+
+- Owner explicitly confirmed: KEEP DRIVE AND SHEETS LAUNCHER TILES DISABLED.
+  Their reusable components are exercised in executed browser suites without
+  changing the normal launcher or requesting additional authorization.
+- Native Docs now has bounded block continuation through the existing approved
+  transport. Server-selected document references are encrypted, device/owner-bound,
+  expire in five minutes, and survive unrelated collection changes. No new auth,
+  token, database migration, scope or credential mechanism was introduced.
+- The public presentation filter preserves 50-row windows and sheet dimensions;
+  it formerly cut windows to 40 rows and discarded continuation metadata.
+  Empty internal rows retain their positions. Native and Office data share one
+  virtual grid with functional tabs, 50x26 windows and bounded retained windows.
+- Ordinary Gmail HTML keeps its existing sanitized visual presentation. Long mail
+  uses bounded semantic pages, preserving all text with an explicit formatting
+  limitation. The 5000-character command preview is separate from complete paged
+  content. This also fixes the 6000-vs-5000 transport contract mismatch.
+- Common continuation controls work for email, contacts, tasks, messages, files and
+  documents. Provider adapters must supply a reviewed authorized continuation
+  loader; bounded discovery/tool previews explicitly do not claim completeness.
+- Existing native layouts and YouTube controller are retained behind shared
+  rendering/capability interfaces. No provider writes, new accounts or Connect
+  source/public-contract changes. Auth source and deployment remain unchanged.
+- Added location/postal-address adapter coverage; optional Calendar date no longer
+  emits invalid undefined JSON. Source input remains strictly validated.
+- Protected staging CI now executes all HUD unit tests, shared-viewer and large
+  content browsers, enabled Google/Slack/Weather/Office suites and both display
+  sizes. Existing environment approvals and deployment guards remain mandatory.
+- Validation before final release: HUD153/153; Google600/480 plus actual CSP;
+  universal viewers/continuations600/480; actual PDF/scanned PDF/large grid/XLSX
+  browsers600/480; Slack600/480, Weather600/480, Office; Main802 passed/one existing
+  opt-in skipped; Connect66/66 plus6 runtime; Auth59/59. Backend Workerd/D1 actual
+  executor/filter continuation test passed with synthetic providers only.
+- Release evidence, final versions and owner acceptance will be recorded separately.
+  Do not claim physical PDF or framework acceptance from automated results.

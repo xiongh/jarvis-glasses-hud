@@ -35,8 +35,8 @@
     if (value.kind === 'image' && !value.resource && !value.alt) fail('CONTENT_IMAGE_INVALID');
   }
   function item(value) {
-    record(value, ['key','ref','title','text','subtitle','sender','recipients','timestamp','start','end','allDay','due','completed','group','kind','mime','size','organization','phones','emails','addresses','thread','attachments']);
-    for (const key of ['key','title','subtitle','sender','timestamp','start','end','due','group','kind','mime','organization','thread']) if (value[key] !== undefined) string(value[key], key === 'title' ? 1000 : 500);
+    record(value, ['key','ref','title','text','subtitle','sender','recipients','timestamp','start','end','location','allDay','due','completed','group','kind','mime','size','organization','phones','emails','addresses','thread','attachments']);
+    for (const key of ['key','title','subtitle','sender','timestamp','start','end','location','due','group','kind','mime','organization','thread']) if (value[key] !== undefined) string(value[key], key === 'title' ? 1000 : 500);
     if (value.text !== undefined) string(value.text, 12000);
     if (value.ref !== undefined) reference(value.ref);
     for (const key of ['recipients','phones','emails','addresses']) if (value[key] !== undefined) array(value[key], 30, text => string(text, 1000));

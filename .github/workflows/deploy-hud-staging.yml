@@ -32,11 +32,16 @@ jobs:
       - name: Verify shared HUD release behavior
         run: |
           node scripts/audit-publication.cjs .
-          node --test test/releases.test.js test/service-worker-lifecycle.test.js test/connect-apps-navigation.test.js test/connectors.test.js test/google-apps.test.js test/staging-apps-connect.test.js test/staging-chat.test.js test/staging-config.test.js test/staging-document-test.test.js test/unlock-poll.test.js test/input-diagnostics.test.js test/weather.test.js
+          node --test test/*.test.js
           node test/google-app-browser.playwright.cjs
+          GOOGLE_TEST_WIDTH=480 GOOGLE_TEST_HEIGHT=480 node test/google-app-browser.playwright.cjs
+          FRAMEWORK_CSP_TEST=1 node test/google-app-browser.playwright.cjs
+          node test/universal-viewers.playwright.cjs
+          node test/universal-large-content.playwright.cjs
           node test/weather-browser.playwright.cjs
           WEATHER_TEST_WIDTH=480 WEATHER_TEST_HEIGHT=480 node test/weather-browser.playwright.cjs
           node test/slack-browser.playwright.cjs
+          SLACK_TEST_WIDTH=480 SLACK_TEST_HEIGHT=480 node test/slack-browser.playwright.cjs
           node test/office-viewer.playwright.cjs
           node scripts/deploy-unified-staging.cjs --source .
       - name: Deploy and verify Cloudflare staging release
