@@ -172,3 +172,20 @@ files are preserved. No Connect/Auth Worker deployment has been made.
   executor/filter continuation test passed with synthetic providers only.
 - Release evidence, final versions and owner acceptance will be recorded separately.
   Do not claim physical PDF or framework acceptance from automated results.
+
+## Stage 6 automated staging acceptance
+
+Protected CI48265240855 SUCCESS; source89ef07105ecfbfe4f6fba6d423d6b54042cc10a1.
+HUD artifactf25d03792f4bcc485488012b4a2700c3bacbee6c, Worker7344d8b1-4eb0-46e1-b1cb-80b742bcc91c.
+Content Worker7b8094d8-9f66-4713-8461-8abd30300c05/source44b6117, healthready.
+All live HUD asset hashes independently verified. Passive live browsers600/480
+loaded seven framework assets under CSP, no exceptions, session remained locked.
+No authenticated live provider/hardware success is inferred from this smoke test.
+
+See universal-framework-completion-dec9.md for14-component audit, complete tests,
+limits, unchanged security boundaries and recovery; physical checklist in
+universal-framework-acceptance-dec9.md. Owner acceptance pending. Drive and Sheets
+stay disabled. Root master notes updated with durable extract in this repository.
+Next action: owner physical acceptance of five enabled Google Apps, Slack,
+Weather/YouTube, LOCK/logout/session restoration; no further development phase
+or launcher reactivation starts automatically.
