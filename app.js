@@ -830,7 +830,7 @@
     const request = async (origin, path, options = {}) => {
       const stage = options.stage || 'unknown'; onDiagnostic({ stage, state: 'attempted' });
       let response;
-      try { response = await fetchImpl(`${origin}${path}`, { method: options.method || 'GET', credentials: 'include', mode: 'cors', cache: 'no-store', referrerPolicy: 'no-referrer', headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...((options.handoff || options.csrf) ? { 'X-Jarvis-HUD': 'connected-apps' } : {}) }, ...(options.body ? { body: JSON.stringify(options.body) } : {}) }); }
+      try { response = await fetchImpl(`${origin}${path}`, { method: options.method || 'GET', credentials: 'include', mode: 'cors', cache: 'no-store', referrerPolicy: 'no-referrer', ...(options.signal ? { signal: options.signal } : {}), headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...((options.handoff || options.csrf) ? { 'X-Jarvis-HUD': 'connected-apps' } : {}) }, ...(options.body ? { body: JSON.stringify(options.body) } : {}) }); }
       catch { const error = new Error('Owner authorization request could not be completed.'); error.category = 'network-or-cors'; onDiagnostic({ stage, state: 'failed', category: error.category }); throw error; }
       const body = await response.json().catch(() => ({}));
       if (!response.ok) { const error = new Error(body.error || 'Owner authorization failed.'); error.status = response.status; error.category = response.status === 401 ? 'session-unavailable' : response.status === 409 ? 'handoff-replayed-or-expired' : response.status === 403 ? 'origin-or-csrf-denied' : response.status >= 500 ? 'service-unavailable' : 'request-rejected'; onDiagnostic({ stage, state: 'failed', status: response.status, category: error.category }); throw error; }
@@ -840,9 +840,9 @@
       async authorize() { const handoff = await request(authWorker, '/v1/connected-apps/handoff', { method: 'POST', body: {}, handoff: true, stage: 'handoff-issuance' }); if (!/^[A-Za-z0-9_-]{43}$/.test(handoff.handoff || '')) { const error = new Error('Owner authorization failed.'); error.category = 'invalid-handoff-response'; onDiagnostic({ stage: 'handoff-issuance', state: 'failed', category: error.category }); throw error; } return request(appsWorker, '/v1/owner/session/handoff', { method: 'POST', body: { handoff: handoff.handoff }, handoff: true, stage: 'handoff-redemption' }); },
       status: () => request(appsWorker, '/v1/owner/google/grant', { stage: 'google-grant-status' }),
       restoreDeviceCapability: () => request(appsWorker, '/v1/device/google/restore', { method: 'POST', body: {}, csrf: true, stage: 'device-capability-restore' }),
-      readCommand: async (message) => {
+      readCommand: async (message, { signal } = {}) => {
         let timeZone = 'UTC'; try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || timeZone; } catch {}
-        const value = await request(appsWorker, deviceReadOnly ? '/v1/device/google/commands' : '/v1/owner/google/commands', { method: 'POST', body: { message: String(message || '').trim(), timeZone }, csrf: true, stage: 'google-read-command' });
+        const value = await request(appsWorker, deviceReadOnly ? '/v1/device/google/commands' : '/v1/owner/google/commands', { method: 'POST', body: { message: String(message || '').trim(), timeZone }, csrf: true, signal, stage: 'google-read-command' });
         if (typeof value?.content !== 'string' || value.content.length > 5000) throw new Error('Google read response was invalid.');
         if (value.analysis !== undefined && (!value.analysis || typeof value.analysis.instruction !== 'string' || typeof value.analysis.text !== 'string' || value.analysis.instruction.length > 1200 || value.analysis.text.length > 6000)) throw new Error('Google read response was invalid.');
         const diagnostic = value?.diagnostic;
@@ -994,6 +994,9 @@
       sheets: { grant: 'google-sheets', title: 'SHEETS', collection: 'SPREADSHEETS', initial: 'SHOW MY GOOGLE SHEETS', itemLabel: 'SHEET', select: (n) => `READ SHEET ${n}` },
       tasks: { grant: 'google-tasks', title: 'TASKS', collection: 'TASKS', initial: 'SHOW MY UNFINISHED TASKS', itemLabel: 'TASK', select: (n) => `SHOW TASK ${n}` },
     });
+    let visualSessionEpoch = 0;
+    const newVisualScope = () => globalThis.JarvisViewerShell ? new globalThis.JarvisViewerShell.Scope({ identity: 'hud-unlock-' + (++visualSessionEpoch), isAuthorized: () => authConfig.enabled !== true || document.body?.dataset?.jarvisSession === 'authenticated' }) : null;
+    let visualScope = newVisualScope();
     const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, binary: null, viewerStatus: null, viewerReceipt: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
@@ -1153,6 +1156,8 @@
       if (!screen || !view || view.busy) return;
       const message = String(command || '').trim();
       if (!message || message.length > 1200) { view.status = `${screen.title} REQUEST IS UNAVAILABLE`; render(hud.snapshot()); return; }
+      const scope = visualScope, operation = (view.operation || 0) + 1; view.operation = operation;
+      if (scope && !scope.valid()) return;
       const retainedCalendar = detail ? view.calendar : null;
       view.busy = true; view.result = ''; view.calendar = retainedCalendar; view.status = detail ? `LOADING ${screen.itemLabel}…` : `LOADING ${screen.collection}…`; render(hud.snapshot());
       try {
@@ -1162,24 +1167,26 @@
         // route validates the same parent phone session on every request and
         // seals selection context server-side; it cannot manage OAuth, pair
         // devices, or expose a provider resource identifier.
-        const performRead = async () => {
+        const performRead = async (signal) => {
           if (!googleConnectors?.paired()) await googleAppsActions.restore();
           const documentPreview = detail ? await documentPreviewResult(appId, message) : null;
           if (documentPreview) return documentPreview;
-          if (googleConnectors?.paired()) return googleConnectors.runCommand(message, { structured: true });
+          if (googleConnectors?.paired()) return googleConnectors.runCommand(message, { structured: true, signal });
           if (!deviceApps) { view.status = `${screen.title} IS NOT CONFIGURED IN THIS HUD RELEASE`; return null; }
           if (!deviceAppsReady) { await deviceApps.authorize(); deviceAppsReady = true; }
-          return deviceApps.readCommand(message);
+          return deviceApps.readCommand(message, { signal });
         };
         let result;
-        try { result = await performRead(); }
+        const read = () => scope ? scope.request('google:' + appId, performRead) : performRead();
+        try { result = await read(); }
         catch (error) {
           // Google reads are fixed, idempotent requests. A single bounded
           // retry absorbs a transient Worker/provider 5xx without changing
           // authorization, selection context, or any account state.
           if (!Number.isInteger(error?.status) || error.status < 500 || error.status > 599) throw error;
-          result = await performRead();
+          result = await read();
         }
+        if (scope && (!scope.valid() || scope !== visualScope) || operation !== view.operation) return;
         view.binary?.dispose?.(); view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.binary = result?.binary && (result.binary.kind === 'pdf-range' || result.binary.blob instanceof Blob) ? result.binary : null; view.transportDiagnostic = result?.transportDiagnostic || null; if (appId === 'sheets' && detail) view.documentNumber = documentTarget(appId, message)?.number || view.documentNumber || 1;
         const receivedStatus = safeViewerStatus(result?.viewerStatus);
         if (receivedStatus) view.viewerStatus = receivedStatus;
@@ -1204,13 +1211,14 @@
         view.viewerReceipt = { appId: screen.title, detail: Boolean(detail), dataReceived: hasPresentation, rendered: false, ...view.viewerStatus };
         view.status = detail && !hasPresentation && !receivedOutcomeInsteadOfViewer ? `${screen.title} · CONTENT DID NOT RENDER · RETRY OR CHECK STAGING DIAGNOSTICS` : googleAppOutcomeLabel(screen.title, result);
       } catch (error) {
+        if (scope && (!scope.valid() || scope !== visualScope) || operation !== view.operation) return;
         if (error?.status === 401) deviceAppsReady = false;
         // The staging screen intentionally exposes only a bounded transport
         // receipt.  It never includes a URL, account data, cookie, token, or
         // server error text, but makes a physical-device failure actionable.
         view.transportDiagnostic = { stage: ownerAppsDiagnostics.lastStage, status: ownerAppsDiagnostics.lastStatus, category: ownerAppsDiagnostics.category };
         view.status = googleAppFailureLabel(screen.title, error);
-      } finally { view.busy = false; render(hud.snapshot()); }
+      } finally { if ((!scope || scope.valid() && scope === visualScope) && operation === view.operation) { view.busy = false; render(hud.snapshot()); } }
     };
     const loadGoogleBrowser = (appId) => { const view = googleAppViews[appId]; if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), false); };
     const weatherApi=globalThis.jarvisWeather;
@@ -1690,7 +1698,15 @@
       const backButton = make('button', 'action', 'BACK TO MENU'); backButton.type = 'button'; backButton.addEventListener('click', () => hud.back()); outlet.append(backButton); backButton.focus();
     };
     hud = createHud({ render });
+    document.addEventListener?.('jarvis-session-unlocked', () => { if (!visualScope || !visualScope.active) visualScope = newVisualScope(); render(hud.snapshot()); });
     document.addEventListener?.('jarvis-session-locked', () => {
+      visualScope?.invalidate();
+      clearYoutubeProgress(); youtubePlayer?.close(); youtubePlayer = null; youtubeState.current = null;
+      outlet.replaceChildren();
+      for (const view of Object.values(googleAppViews)) {
+        view.operation = (view.operation || 0) + 1; view.binary?.dispose?.(); view.universal?.dispose?.();
+        Object.assign(view, {busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,initialized:false,detail:false,sheetWindow:null,documentNumber:null});
+      }
       weather.generation++;weather.initialized=false;weather.busy=false;weather.report=null;weather.status='';weatherClient?.clear();
       slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;slack.cooldownUntil=0;slack.showOtherChannels=false;
       deviceAppsReady = false;

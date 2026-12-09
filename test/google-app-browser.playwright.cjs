@@ -118,6 +118,19 @@ async function main() {
       if (name === 'DOCS') assert.equal(await page.locator('.google-document-page').count(), 0, 'Docs returns to its own native list after Back');
       await page.getByRole('button', { name: 'BACK TO MEDIA' }).click();
     }
+    // Exercise the actual HUD lock listener, rather than only a lifecycle mock.
+    await page.locator('button[data-media-app="documents"]').click();
+    await page.getByRole('button', {name:/^DOCUMENT 1:/}).click();
+    await page.getByText('Decision log').waitFor();
+    const readsBeforeLock=relayRequests.filter(path=>path==='/v1/device/documents/preview').length;
+    await page.evaluate(()=>document.dispatchEvent(new Event('jarvis-session-locked')));
+    assert.equal(await page.locator('.google-viewer').count(),0,'LOCK removes protected document DOM immediately');
+    await page.evaluate(()=>document.dispatchEvent(new Event('jarvis-session-unlocked')));
+    await page.getByRole('button', {name:/^DOCUMENT 1:/}).waitFor();
+    assert.equal(await page.getByText('Decision log').count(),0,'fresh unlock cannot restore cached previous-session detail');
+    await page.getByRole('button', {name:/^DOCUMENT 1:/}).click();
+    await page.getByText('Decision log').waitFor();
+    assert.ok(relayRequests.filter(path=>path==='/v1/device/documents/preview').length>readsBeforeLock,'a fresh authorized selection is required after LOCK');
     // Drive is intentionally paused at the launcher for this release. Its
     // secure viewer pipeline remains covered by its focused tests, but this
     // end-to-end launch test must not reopen a deferred feature accidentally.
