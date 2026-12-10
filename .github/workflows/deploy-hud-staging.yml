@@ -2,7 +2,7 @@ name: Deploy shared JARVIS HUD to Cloudflare staging
 
 on:
   push:
-    branches: [staging]
+    branches: [staging, codex/security-framework-dec10]
     paths:
       - '**'
   workflow_dispatch:
@@ -49,6 +49,8 @@ jobs:
           node test/office-viewer.playwright.cjs
           node scripts/deploy-unified-staging.cjs --source .
       - name: Deploy and verify Cloudflare staging release
+        # Candidate pushes verify every gate; deployment remains staging-only.
+        if: github.ref == 'refs/heads/staging'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node scripts/deploy-unified-staging.cjs --source . --deploy
