@@ -139,3 +139,11 @@ html[data-jarvis-auth-enabled="true"] body[data-jarvis-session="checking_session
 
 /* Staging phone security entry points: separate hit targets, no inline overlap. */
 .phone-unlock-page #staging-unified-settings .phone-security-links { display: grid; gap: 12px; margin-block: 12px; }
+
+/* Managed YouTube retains the original native player presentation. */
+.youtube-mode .hud-youtube-media { flex: 0 0 auto; width: 100%; min-width: 0; background: #000; color: #fff; }
+.youtube-mode .hud-youtube-player-shell { flex: 0 0 auto; max-width: 100%; }
+.youtube-mode .hud-youtube-media:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.youtube-mode .hud-youtube-browse { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
+.youtube-mode .hud-youtube-browse button { min-width: 0; min-height: 36px; padding: 5px; font-size: 11px; }
+.youtube-mode .hud-youtube-result-copy { grid-column: 1 / -1; }
