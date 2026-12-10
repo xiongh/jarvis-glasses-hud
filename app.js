@@ -678,7 +678,8 @@
       if(changed.includes(state.mediaAppId))state={...state,screen:'media-apps',mediaAppId:'',launch:'',mediaBackFocused:false};
       state={...state,mediaSelected:Math.max(0,next.findIndex(a=>a.id===selected))};return locked?snapshot():commit();
     };
-    return { snapshot, apps:()=>mediaApps, setApplications, move, select, back, handleKey, openMediaChat, chooseMedia, leaveSlack, leaveWeather, render: commit };
+    const leaveConnect=destination=>{if(state.screen==='connect-app'&&['media','menu'].includes(destination))state={...state,screen:destination==='media'?'media-apps':'menu',mediaBackFocused:false,launch:''};return commit();};
+    return { snapshot, apps:()=>mediaApps, setApplications, move, select, back, handleKey, openMediaChat, chooseMedia, leaveSlack, leaveWeather, leaveConnect, render: commit };
   }
 
   function handleConnectAppsKey(event, { hud, outlet, document }) {
@@ -1291,13 +1292,51 @@
     const chatReadApps=new Set();
     const managed=authConfig.applicationManagement===true&&Boolean(globalThis.JarvisAppManagement);
     const appClient=managed?globalThis.JarvisAppManagement.createClient({youtubeManaged:authConfig.youtubeManagement===true}):null;
-    const connectView={app:'',tool:'',input:{},result:null,status:'',busy:false,generation:0};
-    const readConnect=async(app,tool,input={limit:10})=>{
+    const connectView={app:'',tool:'',input:{},result:null,status:'',busy:false,generation:0,youtubeHistory:[],youtubeIndex:-1,youtubeQuery:''};
+    const readConnect=async(app,tool,input={limit:10},navigation=null)=>{
       if(!appClient||connectView.busy)return;const generation=++connectView.generation;Object.assign(connectView,{app:app.id,tool,input,busy:true,status:'Loading read-only content…'});render(hud.snapshot());
-      try{const result=await visualScope.request('connect:'+app.id,signal=>appClient.read(app.id,tool,input,signal));if(generation!==connectView.generation)return;connectView.result=result;connectView.status=result.items.length?'Read-only bounded content':'No results.';}
+      try{const result=await visualScope.request('connect:'+app.id,signal=>appClient.read(app.id,tool,input,signal));if(generation!==connectView.generation)return;connectView.result=result;connectView.status=result.items.length?'Read-only bounded content':'No results.';
+        if(app.id==='youtube'){if(Number.isInteger(navigation))connectView.youtubeIndex=navigation;else if(navigation!=='refresh'){const entry={tool,input:{...input}},previous=connectView.youtubeHistory[connectView.youtubeIndex];if(!previous||JSON.stringify(previous)!==JSON.stringify(entry)){connectView.youtubeHistory=connectView.youtubeHistory.slice(0,connectView.youtubeIndex+1);connectView.youtubeHistory.push(entry);if(connectView.youtubeHistory.length>16)connectView.youtubeHistory.shift();connectView.youtubeIndex=connectView.youtubeHistory.length-1;}}}}
       catch(error){if(generation===connectView.generation){connectView.result=null;connectView.status='Content unavailable. Code: '+(error.message||'APP_SERVICE_UNAVAILABLE');}}
       finally{if(generation===connectView.generation){connectView.busy=false;render(hud.snapshot());}}
     };
+
+    // Native YouTube presentation from the pre-managed screen. Authorization and
+    // selected references still come exclusively from the approved-device API.
+    const renderManagedYoutube=(app,make)=>{
+      const action=(label,run,className='action')=>{const button=make('button',className,label);button.type='button';button.dataset.appFocus='true';button.disabled=connectView.busy;button.addEventListener('click',run);return button;};
+      const toolAvailable=id=>app.tools.some(tool=>tool.id===id);
+      if(connectView.app!==app.id){Object.assign(connectView,{app:app.id,result:null,youtubeHistory:[],youtubeIndex:-1,youtubeQuery:''});queueMicrotask(()=>void readConnect(app,'list_subscriptions'));}
+      const header=make('header','hud-youtube-header',''),brand=make('div','hud-youtube-brand',''),mark=make('span','hud-youtube-mark','▶');mark.setAttribute('aria-hidden','true');brand.append(mark,make('h1','hud-youtube-title','YouTube'));
+      const account=make('span','hud-youtube-account-control','CONNECTED');account.setAttribute('aria-label','YouTube account managed on phone');header.append(brand,account);
+      const status=make('p','status hud-youtube-status',connectView.status||'Read-only YouTube');
+      const form=document.createElement('form');form.className='hud-youtube-search';const query=make('input','','');query.type='search';query.maxLength=100;query.value=connectView.youtubeQuery;query.placeholder='Search videos, channels, or topics';query.setAttribute('aria-label','Search YouTube');query.dataset.appFocus='true';query.disabled=connectView.busy||!toolAvailable('search_videos');
+      const search=action('SEARCH',()=>{},'action hud-youtube-search-button');search.type='submit';search.disabled=query.disabled;form.append(query,search);form.addEventListener('submit',event=>{event.preventDefault();const value=query.value.trim();if(!value||value.length>100){status.textContent='Enter a search of 1 to 100 characters.';return;}connectView.youtubeQuery=value;void readConnect(app,'search_videos',{query:value,limit:10});});
+      const nav=make('nav','hud-youtube-nav','');nav.setAttribute('aria-label','YouTube sections');for(const [id,title] of [['list_subscriptions','SUBSCRIPTIONS'],['search_videos','SHORTS']]){if(!toolAvailable(id))continue;const button=action(title,()=>void readConnect(app,id,id==='search_videos'?{query:'#shorts',limit:10}:{limit:10}),'action hud-youtube-tab');button.setAttribute('aria-pressed',String(connectView.tool===id&&(id!=='search_videos'||connectView.input.query==='#shorts')));nav.append(button);}
+      outlet.append(header,status,form,nav);
+      const result=connectView.busy?null:connectView.result,video=connectView.tool==='get_video'?result?.items?.[0]:null;
+      if(video?.media?.provider==='youtube'&&/^[A-Za-z0-9_-]{11}$/.test(video.media.id)){
+        const host=make('section','hud-youtube-media','');host.tabIndex=0;host.dataset.appFocus='true';host.setAttribute('aria-label','YouTube video player');outlet.append(make('h2','hud-youtube-video-title',video.title||'YouTube video'),host);
+        const id=video.media.id,resource='youtube-video-'+id,scope=visualScope;
+        queueMicrotask(()=>void mountVisual(host,{version:1,type:'media',title:video.title||'YouTube video',resource,coverage:{complete:true}},connectView,{nativeControls:true,openMedia:async requested=>{
+          if(requested!==resource||scope!==visualScope||!scope.valid()||!host.isConnected)throw Error('MEDIA_UNAUTHORIZED');
+          const container=make('div','hud-youtube-player-shell',''),target=make('div','','');container.append(target);host.append(container);
+          const player=globalThis.jarvisYouTube.createPlayerController({document,window:globalThis,container:target,onStateChange:event=>{if(host.isConnected)status.textContent=event.detail||event.state;}}),unregister=scope.register(()=>player.close());connectView.pendingMedia=player;
+          host.addEventListener('keydown',event=>{if(event.target!==host||!['Enter',' '].includes(event.key))return;event.preventDefault();event.stopPropagation();if(scope===visualScope&&scope.valid()&&hud.apps().some(a=>a.id===app.id&&a.revision===app.revision))event.key==='Enter'?player.play():player.pause();});
+          try{if(await player.load(id)!==true||!host.isConnected||scope!==visualScope||!scope.valid()||!hud.apps().some(a=>a.id===app.id&&a.revision===app.revision)){player.close();throw Error('MEDIA_UNAVAILABLE');}return player;}finally{unregister();if(connectView.pendingMedia===player)connectView.pendingMedia=null;}
+        }}).then(()=>{if(host.isConnected){host.focus({preventScroll:true});host.scrollIntoView({block:'center'});}}).catch(()=>{if(host.isConnected)host.textContent='Playback unavailable. Refresh or Back.';}));
+      }else if(result){
+        const results=make('div','hud-youtube-results','');results.setAttribute('aria-live','polite');
+        for(const item of result.items){const button=action('',()=>{if(!item.selection)return;void readConnect(app,item.type==='channel'?'list_channel_videos':'get_video',{selection:item.selection,limit:10});},'hud-youtube-result');button.setAttribute('aria-label',item.title||'YouTube');const copy=make('span','hud-youtube-result-copy','');copy.append(make('strong','hud-youtube-result-title',item.title||'YouTube'),make('small','hud-youtube-result-channel',item.type==='channel'?'CHANNEL · SELECT FOR RECENT VIDEOS':item.text||'YouTube'));button.append(copy);button.disabled=connectView.busy||!item.selection;results.append(button);}
+        if(!result.items.length)results.append(make('p','copy','No results. Try another search.'));outlet.append(results);
+        if(result.next)outlet.append(action('LOAD MORE',()=>void readConnect(app,connectView.tool,{...connectView.input,selection:result.next})));
+      }
+      const navigation=make('nav','hud-youtube-browse','');navigation.setAttribute('aria-label','YouTube navigation');
+      for(const [label,delta] of [['BACK',-1],['FORWARD',1]]){const index=connectView.youtubeIndex+delta,entry=connectView.youtubeHistory[index],button=action(label,()=>{if(entry)void readConnect(app,entry.tool,entry.input,index);});button.disabled=connectView.busy||!entry;navigation.append(button);}
+      navigation.append(action('REFRESH',()=>void readConnect(app,connectView.tool||'list_subscriptions',connectView.input,'refresh')));
+      const back=action('BACK TO MEDIA',()=>hud.leaveConnect('media'));back.disabled=false;const main=action('MAIN MENU',()=>hud.leaveConnect('menu'));main.disabled=false;outlet.append(navigation,back,main);
+    };
+
     const invalidateApplications=ids=>{
       if(ids.some(id=>chatReadApps.has(id))){
         chatRequestGeneration++;chatBusy=false;pendingChatMessage='';retryChatMessage='';lastGoogleApp='';lastGmailSubjects=[];lastGoogleOperation=null;
@@ -1308,31 +1347,31 @@
         const view=googleAppViews[id];if(view){view.operation=(view.operation||0)+1;view.binary?.dispose?.();view.universal?.dispose?.();Object.assign(view,{busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,initialized:false,detail:false,sheetWindow:null,documentReference:null});}
         if(id==='slack'){slack.generation++;slack.controller?.abort();slack.universal?.dispose?.();Object.assign(slack,{items:[],channels:null,next:null,selected:null,initialized:false,busy:false,status:''});}
         if(id==='weather'){weather.generation++;weatherClient?.clear();Object.assign(weather,{initialized:false,busy:false,report:null,status:''});}
-        if(connectView.app===id){connectView.generation++;connectView.pendingMedia?.close?.();connectView.pendingMedia=null;connectView.universal?.dispose?.();Object.assign(connectView,{app:'',result:null,busy:false,status:''});}
+        if(connectView.app===id){connectView.generation++;connectView.pendingMedia?.close?.();connectView.pendingMedia=null;connectView.universal?.dispose?.();Object.assign(connectView,{app:'',result:null,busy:false,status:'',youtubeHistory:[],youtubeIndex:-1,youtubeQuery:''});}
       }
     };
     const render = (state) => {
-      outlet.classList?.toggle('youtube-mode', state.screen === 'youtube');
-      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather' || state.screen==='connect-app');
+      outlet.classList?.toggle('youtube-mode', state.screen === 'youtube'||state.screen==='connect-app'&&state.mediaAppId==='youtube');
+      outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather' || state.screen==='connect-app'&&state.mediaAppId!=='youtube');
       outlet.classList?.toggle('weather-mode',state.screen==='weather');
       slack.universal?.dispose?.(); slack.universal = null;
       for (const view of Object.values(googleAppViews)) { view.universal?.dispose?.(); view.universal = null; }
       connectView.pendingMedia?.close?.();connectView.pendingMedia=null;connectView.universal?.dispose?.();connectView.universal=null;
       outlet.replaceChildren();
       const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
+      if(state.screen==='connect-app'&&state.mediaAppId==='youtube'){
+        const app=hud.apps().find(a=>a.id==='youtube');if(!app){hud.back();return;}
+        renderManagedYoutube(app,make);return;
+      }
       if(state.screen==='connect-app'){
         const app=hud.apps().find(a=>a.id===state.mediaAppId);if(!app){hud.back();return;}
         outlet.append(make('h1','detail-title',app.title),make('p','status',connectView.app===app.id?connectView.status:'Read-only application'));
         const control=(label,run)=>{const button=make('button','action',label);button.type='button';button.dataset.appFocus='true';button.disabled=connectView.busy;button.addEventListener('click',run);outlet.append(button);return button;};
         for(const tool of app.tools.filter(t=>!t.needsSelection&&!(app.id==='youtube'&&t.id==='search_videos')))control(tool.title,()=>void readConnect(app,tool.id));
-        if(app.id==='youtube'){const query=make('input','action','');query.type='search';query.maxLength=200;query.setAttribute('aria-label','Search YouTube');query.dataset.appFocus='true';outlet.append(query);control('SEARCH',()=>void readConnect(app,'search_videos',{query:query.value,limit:10}));}
         if(connectView.app!==app.id&&app.tools.some(t=>!t.needsSelection)){connectView.app=app.id;connectView.result=null;queueMicrotask(()=>void readConnect(app,app.tools.find(t=>!t.needsSelection).id));}
         if(connectView.app===app.id&&connectView.result){
           const model=globalThis.JarvisVisualAdapters.fromConnect(connectView.result,{type:app.viewers.includes('tasks')?'tasks':app.viewers.includes('messages')?'messages':'files'}),host=make('section','google-viewer','');host.tabIndex=0;host.dataset.appFocus='true';host.style.cssText='max-height:45vh;overflow:auto';outlet.append(host);
-          if(app.id==='youtube'&&connectView.tool==='get_video'&&connectView.result.items[0]?.media?.provider==='youtube'&&/^[A-Za-z0-9_-]{11}$/.test(connectView.result.items[0].media.id)){
-            const id=connectView.result.items[0].media.id,resource='youtube-video-'+id;
-            queueMicrotask(()=>void mountVisual(host,{version:1,type:'media',title:connectView.result.items[0].title,resource,coverage:{complete:true}},connectView,{openMedia:async requested=>{if(requested!==resource||!visualScope.valid())throw Error('MEDIA_UNAUTHORIZED');const container=make('div','hud-youtube-player-shell',''),target=make('div','','');container.append(target);host.append(container);const player=globalThis.jarvisYouTube.createPlayerController({document,window:globalThis,container:target}),unregister=visualScope.register(()=>player.close());connectView.pendingMedia=player;try{if(await player.load(id)!==true||!host.isConnected||!hud.apps().some(a=>a.id===app.id&&a.revision===app.revision)){player.close();throw Error('MEDIA_UNAVAILABLE');}return player;}finally{unregister();if(connectView.pendingMedia===player)connectView.pendingMedia=null;}}}).catch(()=>{if(host.isConnected)host.textContent='Playback unavailable. Refresh or Back.';}));
-          }else queueMicrotask(()=>void mountVisual(host,model,connectView,{select:ref=>{const selected=connectView.result.items.find(i=>i.selection===ref),choices=app.tools.filter(t=>t.needsSelection&&(app.id!=='youtube'||t.id===(selected?.type==='channel'?'list_channel_videos':'get_video')));if(app.id==='youtube'&&choices.length===1){void readConnect(app,choices[0].id,{selection:ref,limit:10});return;}for(const tool of choices)control(tool.title,()=>void readConnect(app,tool.id,{selection:ref,limit:10}));}}));
+          queueMicrotask(()=>void mountVisual(host,model,connectView,{select:ref=>{const selected=connectView.result.items.find(i=>i.selection===ref),choices=app.tools.filter(t=>t.needsSelection&&(app.id!=='youtube'||t.id===(selected?.type==='channel'?'list_channel_videos':'get_video')));if(app.id==='youtube'&&choices.length===1){void readConnect(app,choices[0].id,{selection:ref,limit:10});return;}for(const tool of choices)control(tool.title,()=>void readConnect(app,tool.id,{selection:ref,limit:10}));}}));
           if(connectView.result.next)control('LOAD MORE',()=>void readConnect(app,connectView.tool,{...connectView.input,selection:connectView.result.next}));
         }
         control('REFRESH',()=>void readConnect(app,connectView.tool||app.tools.find(t=>!t.needsSelection)?.id,connectView.input));
