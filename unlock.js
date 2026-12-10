@@ -43,6 +43,7 @@
     const worker = trustedWorker(windowObject.JARVIS_AUTH_CONFIG, windowObject.location);
     let pending = null;
     const say = (message) => { status.textContent = message; };
+    const recoveryOptions = windowObject.location?.origin === 'https://jarvis-hud-staging.hlao-xiong.workers.dev' ? { credentials: 'include', headers: { 'X-Jarvis-HUD': 'glasses-recovery' } } : {};
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const code = String(input.value || '').trim();
@@ -52,7 +53,7 @@
       button.disabled = true;
       try {
         say('Checking the glasses request…');
-        const start = await request(fetchImpl, worker, '/v1/glasses/unlock/options', { code });
+        const start = await request(fetchImpl, worker, '/v1/glasses/unlock/options', { code }, recoveryOptions);
         if (start.options?.userVerification !== 'required') throw new Error('JARVIS did not require verified iPhone approval.');
         pending = { ...start, code };
         form.hidden = true; verifyButton.hidden = false;
@@ -73,9 +74,10 @@
           const credential = await ceremony;
           if (!credential) throw new Error('Passkey approval was canceled. Tap Continue to try again.');
           say('Verifying the signed approval…');
-          await request(fetchImpl, worker, '/v1/glasses/unlock/approve', { transactionId: pending.transactionId, code: pending.code, challengeId: pending.challengeId, response: serializeAssertion(credential) });
+          await request(fetchImpl, worker, '/v1/glasses/unlock/approve', { transactionId: pending.transactionId, code: pending.code, challengeId: pending.challengeId, response: serializeAssertion(credential) }, recoveryOptions);
           form.hidden = true; verifyButton.hidden = true; pending = null;
           say('Approved. JARVIS will unlock on the glasses automatically.');
+          if (windowObject.location?.origin === 'https://jarvis-hud-staging.hlao-xiong.workers.dev') windowObject.location.assign('https://jarvis-hud-staging.hlao-xiong.workers.dev/staging-apps-connect');
         } catch (error) { say(error?.name === 'NotAllowedError' ? 'Passkey approval was canceled or unavailable. Tap Continue to try again before the glasses code expires.' : error?.message || 'Approval could not be verified.'); }
         finally { verifyButton.disabled = false; }
       })();

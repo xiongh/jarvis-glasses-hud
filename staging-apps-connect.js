@@ -32,17 +32,63 @@
     const byId = (id) => documentObject?.getElementById?.(id);
     const authenticate = byId('staging-approve-authenticate'), logout = byId('staging-approve-logout'), status = byId('staging-approve-status');
     const googleSection = byId('staging-google-section'), googleSummary = byId('staging-google-summary'), glassesApproval = byId('staging-glasses-approval'), showGlassesApproval = byId('staging-glasses-show-pairing'), glassesSummary = byId('staging-glasses-summary'), pairingId = byId('staging-glasses-pairing-id'), pairingCode = byId('staging-glasses-pairing-code'), approveGlasses = byId('staging-glasses-approve'), youtubeSection = byId('staging-youtube-section'), youtubeSummary = byId('staging-youtube-summary'), youtubeManage = byId('staging-youtube-manage');
+    const deviceButton=byId('staging-device-connect'),deviceStatus=byId('staging-device-status'),deviceChoice=byId('staging-device-choice'),deviceChoiceLabel=byId('staging-device-choice-label');
+    let deviceState=null,deviceGeneration=0,deviceBusy=false,unpairPending=null,deviceTimer=null;
     const connect = byId('staging-google-connect'), legacyReconnect = byId('staging-google-reconnect'), disconnect = byId('staging-google-disconnect');
     if (![authenticate, logout, status].every(Boolean)) return null;
     const config = trustedConfig(windowObject); let authenticated = false; let busy = false; let grant = null; let reconnectApps = [];
     const say = (value) => { status.textContent = value; };
-    const setBusy = (value) => { busy = value; authenticate.disabled = value || authenticated; logout.disabled = value || !authenticated; [connect, legacyReconnect, disconnect, approveGlasses, showGlassesApproval, youtubeManage].filter(Boolean).forEach((button) => { button.disabled = value || !authenticated; }); [pairingId, pairingCode].filter(Boolean).forEach((input) => { input.disabled = value || !authenticated; }); for (const input of documentObject.querySelectorAll?.('input[name="staging-google-app"]') || []) input.disabled = value || !authenticated; };
+    const setBusy = (value) => { busy = value; if(deviceButton)deviceButton.disabled=value||!authenticated||deviceBusy||!deviceState; authenticate.disabled = value || authenticated; logout.disabled = value || !authenticated; [connect, legacyReconnect, disconnect, approveGlasses, showGlassesApproval, youtubeManage].filter(Boolean).forEach((button) => { button.disabled = value || !authenticated; }); [pairingId, pairingCode].filter(Boolean).forEach((input) => { input.disabled = value || !authenticated; }); for (const input of documentObject.querySelectorAll?.('input[name="staging-google-app"]') || []) input.disabled = value || !authenticated; };
     const unified=windowObject.JARVIS_AUTH_CONFIG?.applicationManagement===true,legacy=new URLSearchParams(String(windowObject.location?.search||'')).get('legacy')==='google',settings=byId('staging-unified-settings');
-    const showHub = (visible) => { [googleSection, youtubeSection].filter(Boolean).forEach((section) => { section.hidden = !visible||unified&&!legacy; });if(settings)settings.hidden=!visible||!unified; logout.hidden = !visible; authenticate.hidden = visible; };
+    const showHub = (visible) => { [googleSection, youtubeSection].filter(Boolean).forEach((section) => { section.hidden = !visible||unified&&!legacy; });if(settings)settings.hidden=!visible||!unified; logout.hidden = !visible; authenticate.hidden = visible; if(deviceButton)deviceButton.hidden=!visible;if(deviceStatus)deviceStatus.hidden=!visible;if(!visible){deviceGeneration++;deviceState=null;unpairPending=null;if(deviceTimer!==null)windowObject.clearTimeout?.(deviceTimer);deviceTimer=null;if(deviceChoiceLabel)deviceChoiceLabel.hidden=true;} };
     const request = async (origin, path, body, options = {}) => {
       const response = await fetchImpl(`${origin}${path}`, { method: options.method || 'POST', mode: 'cors', credentials: 'include', cache: 'no-store', referrerPolicy: 'no-referrer', headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(options.connectedApps ? { 'X-Jarvis-HUD': 'connected-apps' } : {}), ...(options.headers || {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       const payload = await response.json().catch(() => ({})); if (!response.ok) { const error = new Error(payload.error || 'Request rejected.'); error.status = response.status; throw error; } return payload;
     };
+    const refreshDevices=async()=>{
+      if(!deviceButton||!authenticated)return;
+      if(deviceTimer!==null)windowObject.clearTimeout?.(deviceTimer);deviceTimer=null;
+      if(deviceBusy||unpairPending)return;
+      const run=++deviceGeneration;deviceBusy=true;deviceButton.disabled=true;
+      try{
+        const data=await request(config.authWorker,'/v1/glasses/devices',undefined,{method:'GET',headers:{'X-Jarvis-HUD':'glasses-recovery'}});
+        if(run!==deviceGeneration||!authenticated)return;
+        if(typeof data.paired!=='boolean'||!Array.isArray(data.devices)||data.paired!==(data.devices.length>0)||data.devices.some(d=>!/^[a-f0-9]{64}$/.test(d.id)||typeof d.name!=='string'))throw new Error('Pairing status unavailable.');
+        const previous=deviceChoice?.value;deviceState=data;
+        if(deviceChoice){deviceChoice.replaceChildren();for(const item of data.devices){const option=documentObject.createElement('option');option.value=item.id;option.textContent=item.name;deviceChoice.append(option);}deviceChoice.value=data.devices.some(d=>d.id===previous)?previous:data.devices[0]?.id||'';}
+        if(deviceChoiceLabel)deviceChoiceLabel.hidden=data.devices.length<2;
+        deviceButton.textContent=data.paired?'UNPAIR GLASSES':'CONNECT PHONE TO GLASSES';
+        if(deviceStatus)deviceStatus.textContent=data.paired?'Paired · '+(data.devices.find(d=>d.id===deviceChoice?.value)||data.devices[0]).name:'Not Paired.';
+      }catch(error){if(run===deviceGeneration&&authenticated){deviceState=null;if(deviceStatus)deviceStatus.textContent='Pairing status unavailable. Reopen this page to retry. '+messageFor(error,'devices');}}
+      finally{if(run===deviceGeneration){deviceBusy=false;setBusy(busy);if(authenticated&&documentObject.visibilityState!=='hidden'&&windowObject.setTimeout)deviceTimer=windowObject.setTimeout(()=>{deviceTimer=null;if(!busy&&!deviceBusy)void refreshDevices();},15000);}}
+    };
+    deviceChoice?.addEventListener('change',()=>{unpairPending=null;if(deviceButton)deviceButton.textContent='UNPAIR GLASSES';const item=deviceState?.devices.find(d=>d.id===deviceChoice.value);if(item&&deviceStatus)deviceStatus.textContent='Paired · '+item.name;});
+    deviceButton?.addEventListener('click',async()=>{
+      if(!authenticated||busy||deviceBusy||!deviceState)return;
+      if(!deviceState.paired){windowObject.location.assign(HUD_ORIGIN+'/unlock?recovery=1');return;}
+      const selected=deviceState.devices.find(d=>d.id===deviceChoice?.value)||deviceState.devices[0];
+      if(!unpairPending&&!windowObject.confirm?.('Unpair '+selected.name+'? Its glasses sessions will be revoked. Your phone, other devices and application connections will remain connected.'))return;
+      setBusy(true);deviceGeneration++;
+      try{
+        const options={headers:{'X-Jarvis-HUD':'glasses-recovery'}};
+        if(!unpairPending){
+          const start=await request(config.authWorker,'/v1/glasses/devices/unpair/options',{deviceId:selected.id,confirm:true},options);
+          if(start.options?.userVerification!=='required')throw new Error('Fresh passkey verification required.');
+          unpairPending={...start,deviceId:selected.id};deviceButton.textContent='CONFIRM UNPAIR WITH FACE ID';say('Tap Confirm Unpair to approve with Face ID or your passkey.');return;
+        }
+        const start=unpairPending;
+        if(start.deviceId!==selected.id)throw new Error('Device selection changed. Try again.');
+        // Synchronous invocation from the second tap preserves iOS user activation.
+        const ceremony=navigatorObject.credentials.get({publicKey:{...start.options,challenge:bytes(start.options.challenge),allowCredentials:(start.options.allowCredentials||[]).map(item=>({...item,id:bytes(item.id)}))}});
+        const credential=await ceremony;
+        if(!credential)throw new Error('Passkey approval was canceled.');
+        const r=credential.response;
+        await request(config.authWorker,'/v1/glasses/devices/unpair/verify',{deviceId:selected.id,challengeId:start.challengeId,response:{id:credential.id,rawId:base64url(credential.rawId),type:credential.type,response:{clientDataJSON:base64url(r.clientDataJSON),authenticatorData:base64url(r.authenticatorData),signature:base64url(r.signature),userHandle:r.userHandle?base64url(r.userHandle):undefined},clientExtensionResults:credential.getClientExtensionResults?.()||{}}},options);
+        unpairPending=null;say('Glasses unpaired. Use a fresh verification code to connect again.');await refreshDevices();
+      }catch(error){unpairPending=null;say(messageFor(error,'unpair'));await refreshDevices();}finally{setBusy(false);}
+    });
+    documentObject.addEventListener?.('visibilitychange',()=>{if(documentObject.visibilityState==='visible'&&!busy&&!deviceBusy)void refreshDevices();});
+    windowObject.addEventListener?.('pageshow',()=>{if(!busy&&!deviceBusy)void refreshDevices();});
     const syncGoogleCheckboxes = () => { const active = new Set(grant?.apps || []), disabledApps = new Set(grant?.disabledApps || []), reconnect = new Set(reconnectApps); for (const input of documentObject.querySelectorAll?.('input[name="staging-google-app"]') || []) { input.checked = grant?.connected ? active.has(input.value) && !disabledApps.has(input.value) : reconnect.has(input.value); input.disabled = busy || !authenticated; } };
     const refreshGoogle = async () => { grant = await request(config.appsWorker, '/v1/owner/google/grant', undefined, { method: 'GET' }); if (grant.connected) reconnectApps = [...new Set(grant.apps || [])]; else if (grant.authorizationState === 'revoked' && Array.isArray(grant.previousApps)) reconnectApps = [...new Set(grant.previousApps.filter((app) => APPS.includes(app)))]; syncGoogleCheckboxes(); if (connect) connect.textContent = grant.authorizationState === 'revoked' ? 'RECONNECT GOOGLE' : 'CONNECT GOOGLE'; if (googleSummary) googleSummary.textContent = !grant.connected ? (grant.authorizationState === 'revoked' ? (reconnectApps.length ? 'Google account access was disconnected. Reconnect the previously selected apps, or change the selection before reconnecting.' : 'Google account access was disconnected. Select apps, then reconnect Google.') : 'Select the Google Apps to authorize, then connect Google.') : `Google account: ${(grant.apps || []).length} App${grant.apps.length === 1 ? '' : 's'} authorized; ${(grant.disabledApps || []).length} disabled for JARVIS.`; if (glassesSummary) glassesSummary.textContent = grant.connected ? 'Existing approved glasses restore access automatically. Approve a new device only when that device explicitly displays a pairing request.' : 'Glasses access is unavailable until Google account authorization is connected.'; return grant; };
     const establishConnectedAppsSession = async () => { const handoff = await request(config.authWorker, '/v1/connected-apps/handoff', {}, { connectedApps: true }); if (!HANDOFF.test(handoff.handoff || '')) throw new Error('Invalid owner authorization handoff.'); await request(config.appsWorker, '/v1/owner/session/handoff', { handoff: handoff.handoff }, { connectedApps: true }); };
@@ -68,7 +114,7 @@
     // a pending verified release. It is not activated automatically.
     try { navigatorObject?.serviceWorker?.register?.('./service-worker.js', { updateViaCache: 'none' }).then((registration) => registration.update?.()).catch(() => {}); } catch {}
     youtubeManage?.addEventListener('click', () => { if (config.youtubeUrl) windowObject.location.assign(config.youtubeUrl); else say('YouTube staging is not configured yet. No production account was opened.'); });
-    authenticate.addEventListener('click', async () => { setBusy(true); say('Requesting a passkey authentication challenge…'); try { const approvedGlasses = await authenticateOwner(); authenticated = true; showHub(true);if(!unified||legacy) await refreshGoogle(); setBusy(false); say(approvedGlasses ? `Authenticated. Unlocked ${approvedGlasses} registered glasses request${approvedGlasses === 1 ? '' : 's'}.` : 'Authenticated. Manage phone-owned service connections below.'); } catch (error) { authenticated = false; showHub(false); setBusy(false); say(messageFor(error, 'authenticate')); } });
+    authenticate.addEventListener('click', async () => { setBusy(true); say('Requesting a passkey authentication challenge…'); try { const approvedGlasses = await authenticateOwner(); authenticated = true; showHub(true);void refreshDevices();if(!unified||legacy) await refreshGoogle(); setBusy(false); say(approvedGlasses ? `Authenticated. Unlocked ${approvedGlasses} registered glasses request${approvedGlasses === 1 ? '' : 's'}.` : 'Authenticated. Manage phone-owned service connections below.'); } catch (error) { authenticated = false; showHub(false); setBusy(false); say(messageFor(error, 'authenticate')); } });
     connect?.addEventListener('click', () => { void connectGoogle(); });
     showGlassesApproval?.addEventListener('click', () => { if (glassesApproval) glassesApproval.hidden = false; showGlassesApproval.hidden = true; });
     // Transitional compatibility for a predecessor document cached by an old
@@ -90,7 +136,7 @@
       try {
         if(unified&&!legacy)await request(config.authWorker,'/v1/session',undefined,{method:'GET'});
         else{await establishConnectedAppsSession();await refreshGoogle();}
-        authenticated = true; showHub(true);
+        authenticated = true; showHub(true);void refreshDevices();
         say('Phone session restored. Connection status refreshed.');
         return true;
       } catch (error) {
@@ -106,7 +152,7 @@
     // Connected Apps session is HttpOnly, so a successful status read is the
     // authentication check; no OAuth material is placed in the URL or page.
     if (new URLSearchParams(String(windowObject.location?.search || '')).get('google') === 'complete') {
-      setBusy(true); void refreshGoogle().then(() => { authenticated = true; showHub(true); say('Google authorization complete. Connection status refreshed.'); try { windowObject.history?.replaceState?.({}, '', connectionsReturnTo()); } catch {} }).catch((error) => { say(messageFor(error, 'authenticate')); }).finally(() => { setBusy(false); });
+      setBusy(true); void refreshGoogle().then(() => { authenticated = true; showHub(true);void refreshDevices(); say('Google authorization complete. Connection status refreshed.'); try { windowObject.history?.replaceState?.({}, '', connectionsReturnTo()); } catch {} }).catch((error) => { say(messageFor(error, 'authenticate')); }).finally(() => { setBusy(false); });
     } else void restorePhoneSession();
     return { state: () => authenticated ? 'authenticated' : 'unauthenticated', refreshGoogle };
   }
