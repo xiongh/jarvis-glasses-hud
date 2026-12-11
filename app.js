@@ -1873,8 +1873,26 @@
       else { youtubeState.status = result.persistent ? 'Connected. Loading subscriptions when YouTube opens…' : 'Connected for this session. Persistent storage is unavailable in this Web App.'; youtubeState.initialLoadPending = true; }
       render(hud.snapshot());
     };
+    let lastSessionActivity = -Infinity;
+    const reportSessionActivity = (event) => {
+      if (!event.isTrusted || document.visibilityState === 'hidden'
+        || document.body?.dataset?.jarvisSession !== 'authenticated'
+        || !stagingDiagnostics || authConfig.enabled !== true
+        || authConfig.workerUrl !== 'https://jarvis-auth-staging.hlao-xiong.workers.dev'
+        || typeof globalThis.fetch !== 'function') return;
+      const now = Date.now();
+      if (now - lastSessionActivity < 15_000) return;
+      lastSessionActivity = now;
+      void globalThis.fetch(authConfig.workerUrl + '/v1/hud/session/activity', {
+        method: 'POST', mode: 'cors', credentials: 'include', cache: 'no-store',
+        referrerPolicy: 'no-referrer', keepalive: true, headers: { 'X-Jarvis-HUD': 'activity' },
+      }).catch(() => {});
+    };
+    document.addEventListener('click', reportSessionActivity, true);
+    document.addEventListener('input', reportSessionActivity, true);
     const handleHudKeydown = (event) => {
       const key = navigationKey(event);
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape', 'Backspace'].includes(key)) reportSessionActivity(event);
       if (handleUpdateControlsKey(event, document)) return;
       if (handleConnectAppsKey(event, { hud, outlet, document })) return;
       if (handleAppScreenKey(event, { hud, outlet, document })) return;

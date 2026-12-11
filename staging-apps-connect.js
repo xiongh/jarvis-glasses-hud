@@ -41,6 +41,20 @@
     const setBusy = (value) => { busy = value; if(deviceButton)deviceButton.disabled=value||!authenticated||deviceBusy||!deviceState; authenticate.disabled = value || authenticated; logout.disabled = value || !authenticated; [connect, legacyReconnect, disconnect, approveGlasses, showGlassesApproval, youtubeManage].filter(Boolean).forEach((button) => { button.disabled = value || !authenticated; }); [pairingId, pairingCode].filter(Boolean).forEach((input) => { input.disabled = value || !authenticated; }); for (const input of documentObject.querySelectorAll?.('input[name="staging-google-app"]') || []) input.disabled = value || !authenticated; };
     const unified=windowObject.JARVIS_AUTH_CONFIG?.applicationManagement===true,legacy=new URLSearchParams(String(windowObject.location?.search||'')).get('legacy')==='google',settings=byId('staging-unified-settings');
     const showHub = (visible) => { [googleSection, youtubeSection].filter(Boolean).forEach((section) => { section.hidden = !visible||unified&&!legacy; });if(settings)settings.hidden=!visible||!unified; logout.hidden = !visible; authenticate.hidden = visible; if(deviceButton)deviceButton.hidden=!visible;if(deviceStatus)deviceStatus.hidden=!visible;if(!visible){deviceGeneration++;deviceState=null;unpairPending=null;if(deviceTimer!==null)windowObject.clearTimeout?.(deviceTimer);deviceTimer=null;if(deviceChoiceLabel)deviceChoiceLabel.hidden=true;} };
+    let lastSessionActivity = -Infinity;
+    const reportSessionActivity = (event) => {
+      if (!event.isTrusted || !authenticated || !config || documentObject.visibilityState === 'hidden') return;
+      if (event.target?.closest?.('#staging-approve-logout')) return;
+      const now = Date.now();
+      if (now - lastSessionActivity < 15_000) return;
+      lastSessionActivity = now;
+      void fetchImpl(config.authWorker + '/v1/hud/session/activity', {
+        method: 'POST', mode: 'cors', credentials: 'include', cache: 'no-store',
+        referrerPolicy: 'no-referrer', keepalive: true, headers: { 'X-Jarvis-HUD': 'activity' },
+      }).catch(() => {});
+    };
+    documentObject.addEventListener?.('click', reportSessionActivity, true);
+    documentObject.addEventListener?.('input', reportSessionActivity, true);
     const request = async (origin, path, body, options = {}) => {
       const response = await fetchImpl(`${origin}${path}`, { method: options.method || 'POST', mode: 'cors', credentials: 'include', cache: 'no-store', referrerPolicy: 'no-referrer', headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(options.connectedApps ? { 'X-Jarvis-HUD': 'connected-apps' } : {}), ...(options.headers || {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       const payload = await response.json().catch(() => ({})); if (!response.ok) { const error = new Error(payload.error || 'Request rejected.'); error.status = response.status; throw error; } return payload;
@@ -59,7 +73,21 @@
         if(deviceChoiceLabel)deviceChoiceLabel.hidden=data.devices.length<2;
         deviceButton.textContent=data.paired?'UNPAIR GLASSES':'CONNECT PHONE TO GLASSES';
         if(deviceStatus)deviceStatus.textContent=data.paired?'Paired · '+(data.devices.find(d=>d.id===deviceChoice?.value)||data.devices[0]).name:'Not Paired.';
-      }catch(error){if(run===deviceGeneration&&authenticated){deviceState=null;if(deviceStatus)deviceStatus.textContent='Pairing status unavailable. Reopen this page to retry. '+messageFor(error,'devices');}}
+      } catch (error) {
+        if (run === deviceGeneration && authenticated) {
+          deviceState = null;
+          if (error.status === 401) {
+            authenticated = false;
+            grant = null;
+            deviceBusy = false;
+            showHub(false);
+            setBusy(busy);
+            say(messageFor(error, 'devices'));
+          } else if (deviceStatus) {
+            deviceStatus.textContent = 'Pairing status unavailable. Reopen this page to retry. ' + messageFor(error, 'devices');
+          }
+        }
+      }
       finally{if(run===deviceGeneration){deviceBusy=false;setBusy(busy);if(authenticated&&documentObject.visibilityState!=='hidden'&&windowObject.setTimeout)deviceTimer=windowObject.setTimeout(()=>{deviceTimer=null;if(!busy&&!deviceBusy)void refreshDevices();},15000);}}
     };
     deviceChoice?.addEventListener('change',()=>{unpairPending=null;if(deviceButton)deviceButton.textContent='UNPAIR GLASSES';const item=deviceState?.devices.find(d=>d.id===deviceChoice.value);if(item&&deviceStatus)deviceStatus.textContent='Paired · '+item.name;});
