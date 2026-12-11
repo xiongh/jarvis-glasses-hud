@@ -12,12 +12,12 @@ const types = { '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascrip
   // Production-shaped compact JWT from the Auth Worker poll response. The
   // browser test checks transport/UI wiring; verifier compatibility is covered
   // by the Auth Worker-to-recovered-relay integration test.
-  const assertion = `${Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ iss: 'jarvis-auth-staging', aud: 'jarvis-staging-glasses-chat', sub: '123e4567-e89b-42d3-a456-426614174000', txn: '1'.repeat(24), jti: '2'.repeat(24), iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 90 })).toString('base64url')}.${'c'.repeat(43)}`;
+const assertionFor = (sequence) => `${Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ iss: 'jarvis-auth-staging', aud: 'jarvis-staging-glasses-chat', sub: '123e4567-e89b-42d3-a456-426614174000', txn: String(sequence).padStart(24, '1'), jti: String(sequence).padStart(24, '2'), iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 90 })).toString('base64url')}.${'c'.repeat(43)}`;
 const transaction = (character) => character.repeat(24);
 const pollSecret = (character) => character.repeat(43);
 
 async function main() {
-  let starts = 0; let polls = 0; let exchanges = 0; const chatRequests = [];
+  let starts = 0; let polls = 0; let logouts = 0; const exchangedAssertions = new Set(); const chatRequests = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1'); const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const safe = normalize(relative).replace(/^([.][.][\\/])+/, '');
@@ -32,19 +32,29 @@ async function main() {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || chromium.executablePath() });
   try {
-    const page = await browser.newPage({ viewport: { width: 600, height: 600 } }); const errors = [];
+    const size = process.env.CHAT_TEST_SIZE === '480' ? 480 : 600;
+    const page = await browser.newPage({ viewport: { width: size, height: size } }); const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.route('https://jarvis-auth-staging.hlao-xiong.workers.dev/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
+      if (path === '/v1/logout') {
+        assert.equal(route.request().method(), 'POST');
+        assert.equal(route.request().headers()['x-jarvis-hud'], 'lock');
+        logouts += 1;
+        return route.fulfill({ json: { loggedOut: true } });
+      }
       if (path.endsWith('/session/restore')) return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ authorized: false }) });
       if (path.endsWith('/start')) { starts += 1; return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ transactionId: transaction(String(starts)), pollSecret: pollSecret(String(starts + 3)), code: '12345678', expiresAt: Math.floor(Date.now() / 1000) + 60 }) }); }
-      if (path.endsWith('/poll')) { polls += 1; const unlocked = polls > 1; return route.fulfill({ contentType: 'application/json', body: JSON.stringify(unlocked ? { unlocked: true, expiresAt: Math.floor(Date.now() / 1000) + (polls === 2 ? 2 : 60), assertion, assertionExpiresAt: Math.floor(Date.now() / 1000) + 90 } : { unlocked: false, pending: true, expiresAt: Math.floor(Date.now() / 1000) + 60 }) }); }
+      if (path.endsWith('/poll')) { polls += 1; const unlocked = polls > 1; return route.fulfill({ json: unlocked ? { unlocked: true, expiresAt: Math.floor(Date.now() / 1000) + 60, assertion: assertionFor(starts), assertionExpiresAt: Math.floor(Date.now() / 1000) + 90 } : { unlocked: false, pending: true, expiresAt: Math.floor(Date.now() / 1000) + 60 } }); }
       return route.abort();
     });
     await page.route('https://jarvis-staging-chat-relay.hlao-xiong.workers.dev/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/v1/exchange') {
-        exchanges += 1;
+        const { assertion } = route.request().postDataJSON();
+        assert.equal(typeof assertion, 'string');
+        assert.equal(exchangedAssertions.has(assertion), false, 'an assertion must never be exchanged twice');
+        exchangedAssertions.add(assertion);
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ capability: 'd'.repeat(43), expiresAt: Date.now() + 50_000 }) });
       }
       if (path === '/v1/chat' && route.request().method() === 'POST') {
@@ -62,7 +72,7 @@ async function main() {
     await page.getByRole('button', { name: 'OPEN JARVIS MENU' }).click();
     await page.getByRole('button', { name: /^AI/ }).click();
     await page.getByText('CONNECTED · AUTHORIZED STAGING CHAT').waitFor();
-    assert.equal(exchanges, 1, 'the companion assertion exchanges once');
+    assert.equal(exchangedAssertions.size, 1, 'the companion assertion exchanges once');
     const prompt = page.getByRole('textbox', { name: 'Message for JARVIS' });
     await prompt.fill('Hello JARVIS, what can you help me with?');
     await page.getByRole('button', { name: 'SEND' }).click();
@@ -89,18 +99,29 @@ async function main() {
     await transcript.evaluate((node) => { node.scrollTop = 0; });
     assert.equal(await transcript.evaluate((node) => node.scrollTop), 0, 'earlier session messages remain reachable by scrolling');
     mkdirSync(screenshots, { recursive: true });
-    await page.screenshot({ path: join(screenshots, 'staging-chat-connected.png'), fullPage: true });
+    const screenshot = join(screenshots, `staging-chat-connected-${size}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true });
 
-    // Manual lock is a local event and must revoke only in-memory chat access.
-    await page.evaluate(() => document.dispatchEvent(new Event('jarvis-session-locked')));
-    await page.getByText('DISCONNECTED · COMPLETE COMPANION UNLOCK TO CONNECT').waitFor();
+    await page.getByRole('button', { name: 'Lock JARVIS', exact: true }).click();
     await page.waitForFunction(() => document.body.dataset.jarvisSession === 'locked', { timeout: 4_000 });
+    assert.equal(logouts, 1, 'LOCK requests server logout');
+    assert.equal(await page.locator('#jarvis-session-lock').isVisible(), true);
+    const hud = page.locator('#jarvis-glasses-hud');
+    assert.equal(await hud.isVisible(), false);
+    assert.equal(await hud.evaluate(node => node.inert), true);
+    assert.equal(await transcript.count(), 0);
+    assert.equal(await page.locator('textarea').count(), 0);
+    assert.equal(await page.getByText('Synthetic reply 7.', { exact: false }).count(), 0);
     await page.locator('#lock-retry').click();
     await page.waitForFunction(() => document.body.dataset.jarvisSession === 'authenticated');
     await page.getByText('CONNECTED · AUTHORIZED STAGING CHAT').waitFor();
-    assert.equal(exchanges, 2, 're-lock requires and accepts a fresh assertion');
+    assert.equal(exchangedAssertions.size, 2, 'unlock requires and accepts a fresh assertion');
+    await prompt.fill('Start a fresh conversation');
+    await page.getByRole('button', { name: 'SEND' }).click();
+    await page.getByText('JARVIS: Synthetic reply 8.').waitFor();
+    assert.deepEqual(chatRequests[7].history, [], 'locked chat history must not survive a fresh unlock');
     assert.deepEqual(errors, [], `uncaught browser errors: ${errors.join('; ')}`);
-    process.stdout.write(JSON.stringify({ result: 'passed', starts, polls, exchanges, chatRequests: chatRequests.length, screenshot: join(screenshots, 'staging-chat-connected.png') }) + '\n');
+    process.stdout.write(JSON.stringify({ result: 'passed', size, starts, polls, logouts, exchanges: exchangedAssertions.size, chatRequests: chatRequests.length, screenshot }) + '\n');
   } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
 }
 
