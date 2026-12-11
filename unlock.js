@@ -74,9 +74,9 @@
           const credential = await ceremony;
           if (!credential) throw new Error('Passkey approval was canceled. Tap Continue to try again.');
           say('Verifying the signed approval…');
-          await request(fetchImpl, worker, '/v1/glasses/unlock/approve', { transactionId: pending.transactionId, code: pending.code, challengeId: pending.challengeId, response: serializeAssertion(credential) }, recoveryOptions);
+          const approval = await request(fetchImpl, worker, '/v1/glasses/unlock/approve', { transactionId: pending.transactionId, code: pending.code, challengeId: pending.challengeId, response: serializeAssertion(credential) }, recoveryOptions);
           form.hidden = true; verifyButton.hidden = true; pending = null;
-          say('Approved. JARVIS will unlock on the glasses automatically.');
+          say(approval.pairingOnly?'Pairing approved. Use Log In under Glasses in the Phone Hub.':'Approved. JARVIS will unlock on the glasses automatically.');
           if (windowObject.location?.origin === 'https://jarvis-hud-staging.hlao-xiong.workers.dev') windowObject.location.assign('https://jarvis-hud-staging.hlao-xiong.workers.dev/staging-apps-connect');
         } catch (error) { say(error?.name === 'NotAllowedError' ? 'Passkey approval was canceled or unavailable. Tap Continue to try again before the glasses code expires.' : error?.message || 'Approval could not be verified.'); }
         finally { verifyButton.disabled = false; }
@@ -128,6 +128,12 @@
         diagnose({ unlock: 'companion-poll', cookie: 'issuance-requested' });
         const result = await request(fetchImpl, worker, '/v1/glasses/unlock/poll', { transactionId: id, pollSecret: secret }, { credentials: 'include' });
         if (run !== generation) return;
+        if (result.paired === true && result.unlocked === false) {
+          stop();
+          say('Glasses paired. Select Log In in the JARVIS Phone Hub, then start companion unlock here.');
+          retry.disabled=false;
+          return;
+        }
         if (result.unlocked === true && Number.isSafeInteger(result.expiresAt)) {
           diagnose({ cookie: result.session === 'issued' ? 'issued' : 'response-missing-marker', restore: 'not-needed' });
           stop();
@@ -166,7 +172,7 @@
         if (!/^[A-Za-z0-9_-]{24}$/.test(value.transactionId || '') || !/^[A-Za-z0-9_-]{43}$/.test(value.pollSecret || '') || !Number.isSafeInteger(value.expiresAt) || (value.automatic !== true && !/^\d{8}$/.test(value.code || ''))) throw new Error('Unlock request was invalid.');
         if (value.automatic === true) {
           code.hidden = true;
-          say(value.approved === true
+          say(value.loginRequired ? 'Glasses are paired. Select Log In in JARVIS Phone Hub.' : value.approved
             ? 'Your current JARVIS Connections authorization is active. Unlocking this registered glasses device…'
             : 'Unlock JARVIS Connections on your iPhone with Face ID or passkey. This registered glasses device will unlock automatically.');
         } else {

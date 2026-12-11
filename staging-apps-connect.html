@@ -16,22 +16,31 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body class="phone-unlock-page">
-    <main class="phone-unlock-card">
+    <main class="phone-unlock-card phone-hub">
       <p class="eyebrow">JARVIS · STAGING</p>
-      <h1>Connections</h1>
+      <h1>JARVIS Hub</h1>
       <p class="hud-update-status" data-hud-build-version data-build-id="__JARVIS_BUILD_ID__">HUD BUILD __JARVIS_BUILD_ID__</p>
       <p>Your iPhone is the single place for JARVIS provider sign-in and connection management. Glasses use the owner’s authorized JARVIS session; provider credentials never go to glasses.</p>
       <button id="staging-approve-authenticate" class="action" type="button">AUTHENTICATE WITH PASSKEY</button>
-      <section id="staging-unified-settings" hidden>
-        <h2>Settings · Applications</h2>
+      <section id="staging-unified-settings">
+        <h2>Settings</h2>
         <p>Manage each application's account and independent ON/OFF preference. Your existing phone authorization is restored automatically.</p>
         <nav class="phone-security-links" aria-label="Phone settings and security">
-        <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/settings" rel="noreferrer">APPLICATION SETTINGS</a>
-        <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/resources" rel="noreferrer">MANAGERRESOURCE</a>
+        <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/settings" rel="noreferrer"><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>CONNECTED APPS</a>
+        <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/resources" rel="noreferrer"><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v18h18M8 17v-4m5 4V7m5 10v-7"/></svg>MANAGERRESOURCE</a>
         <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/approvals" rel="noreferrer">APPROVALS</a>
         <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/security/activity" rel="noreferrer">SECURITY ACTIVITY</a>
-        <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/security" rel="noreferrer">SECURITY CONTROLS</a>
+        <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/security" rel="noreferrer"><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l8 3v5c0 4-3 7-8 10-5-3-8-6-8-10V6l8-3Z"/><path d="m9 12 2 2 4-4"/></svg>SECURITY</a>
+        <a class="action" href="https://jarvis-connect-staging.hlao-xiong.workers.dev/phone/weather" rel="noreferrer">WEATHER SETTINGS</a>
+        <a class="action" href="#glasses-settings"><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="m9 3-.5 2.5-2 1.2-2.5-.8-2 3.5L4 11v2l-2 1.6 2 3.5 2.5-.8 2 1.2L9 21h4l.5-2.5 2-1.2 2.5.8 2-3.5-2-1.6v-2l2-1.6-2-3.5-2.5.8-2-1.2L13 3z" transform="translate(1 0)"/></svg>GLASSES SETTINGS</a>
+        <a class="action" href="#neural-band"><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="7" width="12" height="10" rx="3"/><path d="m9 7 1-4h4l1 4m-6 10 1 4h4l1-4m-4-5h2"/></svg>NEURAL BAND</a>
         </nav>
+        <details id="neural-band"><summary>Neural Band navigation</summary><p>Use the band to move focus, select, and scroll on the glasses. Pair or adjust the band in the Meta AI app.</p></details>
+        <div class="hub-update-controls">
+          <button type="button" class="action" data-hud-check-updates><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 10a8 8 0 1 0 0 5m0-10v5h-5"/></svg>CHECK UPDATES</button>
+          <button type="button" class="action" data-hud-reload-update hidden>RELOAD LATEST</button>
+          <p data-hud-update-status role="status"></p>
+        </div>
         <p class="small">Drive and Sheets remain restricted. YouTube account access is managed through Application Settings.</p>
       </section>
       <section id="staging-google-section" hidden>
@@ -64,15 +73,20 @@
         <p id="staging-youtube-summary">Checking isolated YouTube connector availability…</p>
         <button id="staging-youtube-manage" class="action" type="button">MANAGE YOUTUBE</button>
       </section>
-      <p id="staging-device-status" role="status" aria-live="polite" hidden>Checking glasses pairing…</p>
-      <label id="staging-device-choice-label" hidden>Paired device <select id="staging-device-choice"></select></label>
-      <button id="staging-device-connect" class="action" type="button" hidden disabled>CONNECT PHONE TO GLASSES</button>
-      <button id="staging-approve-logout" class="action" type="button" hidden>LOG OUT</button>
+      <section id="glasses-settings" aria-labelledby="glasses-title">
+        <h2 id="glasses-title"><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5.5" cy="14" r="3.5"/><circle cx="18.5" cy="14" r="3.5"/><path d="M9 14a3 3 0 0 1 6 0M2 13l2-7m18 7-2-7"/></svg>Glasses</h2>
+        <p id="staging-device-status" role="status">Sign in on this phone to check glasses status.</p>
+        <label id="staging-device-choice-label" hidden>Paired device <select id="staging-device-choice"></select></label>
+        <button id="staging-device-connect" class="action" type="button" hidden disabled><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 14l4-4m-6 7-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 8a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-1 1" transform="translate(1 1) scale(.9)"/></svg><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 16l-2 2a3.5 3.5 0 0 1-5-5l4-4m10-1 3-3a3.5 3.5 0 0 1 5 5l-4 4M4 4l16 16"/></svg><span data-device-action>PAIR GLASSES</span></button>
+        <button id="staging-device-session" class="action" type="button" hidden disabled><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 4h7v16h-7M3 12h12m-4-4 4 4-4 4"/></svg><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 4H4v16h7m1-8h10m-4-4 4 4-4 4"/></svg><span data-device-session-action>LOG IN</span></button>
+      </section>
+      <button id="staging-approve-logout" class="action" type="button" hidden><svg class="hub-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 4H4v16h7m1-8h10m-4-4 4 4-4 4"/></svg>SIGN OUT OF PHONE HUB</button>
       <p id="staging-approve-status" role="status" aria-live="polite">Authenticate with your staging passkey to manage connections.</p>
       <p class="small">All application sign-in and preferences are managed through Application Settings.</p>
     </main>
     <script src="./auth-config.js"></script>
     <script src="./connectors-config.js"></script>
-    <script src="./staging-apps-connect.js?connections=20261120-3"></script>
+    <script src="./app.js"></script>
+    <script src="./staging-apps-connect.js?connections=20261211-1"></script>
   </body>
 </html>

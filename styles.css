@@ -147,3 +147,24 @@ html[data-jarvis-auth-enabled="true"] body[data-jarvis-session="checking_session
 .youtube-mode .hud-youtube-browse { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
 .youtube-mode .hud-youtube-browse button { min-width: 0; min-height: 36px; padding: 5px; font-size: 11px; }
 .youtube-mode .hud-youtube-result-copy { grid-column: 1 / -1; }
+
+/* Phone Hub only. Shared HUD and player layout stay in their own styles. */
+.phone-hub .hub-icon {
+  width: 1.1em;
+  height: 1.1em;
+  display: inline-block;
+  vertical-align: -.2em;
+  margin-inline-end: .45em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.phone-hub #staging-device-connect:not([data-paired="true"]) .hub-icon:nth-child(2),
+.phone-hub #staging-device-connect[data-paired="true"] .hub-icon:first-child,
+.phone-hub #staging-device-session:not([data-authenticated="true"]) .hub-icon:nth-child(2),
+.phone-hub #staging-device-session[data-authenticated="true"] .hub-icon:first-child { display: none; }
+.phone-hub #staging-device-status[data-connected="true"] { color: #9bd7ad; }
+.phone-hub :is(a, button, summary, select):focus-visible { outline: 2px solid #91e4ef; outline-offset: 3px; }
+.phone-hub button[hidden], .phone-hub label[hidden] { display: none; }
