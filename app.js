@@ -1215,6 +1215,7 @@
           result = await read();
         }
         if (scope && (!scope.valid() || scope !== visualScope) || operation !== view.operation) return;
+        if(appId==='gmail'&&!detail)view.mailbox=typeof result?.mailbox?.hasNext==='boolean'&&typeof result?.mailbox?.hasPrevious==='boolean'?{hasNext:result.mailbox.hasNext,hasPrevious:result.mailbox.hasPrevious}:null;
         view.binary?.dispose?.(); view.result = String(result?.content || 'No matching information was found.'); view.calendar = result?.calendar || retainedCalendar || null; view.email = result?.email && typeof result.email.body === 'string' ? result.email : null; view.viewer = safeGoogleViewer(result?.viewer); view.binary = result?.binary && (result.binary.kind === 'pdf-range' || result.binary.blob instanceof Blob) ? result.binary : null; view.transportDiagnostic = result?.transportDiagnostic || null; if (['sheets','documents','drive'].includes(appId) && detail) view.documentNumber = documentTarget(appId, message)?.number || view.documentNumber || 1;
         const receivedStatus = safeViewerStatus(result?.viewerStatus);
         if (receivedStatus) view.viewerStatus = receivedStatus;
@@ -1344,7 +1345,7 @@
         if(ids.some(id=>GOOGLE_APP_SCREENS[id]))conversations.glm=conversations.glm.filter(item=>item.kind!=='google');for(const id of ids)chatReadApps.delete(id);
       }
       for(const id of ids){visualScope?.cancel('google:'+id);visualScope?.cancel('connect:'+id);
-        const view=googleAppViews[id];if(view){view.operation=(view.operation||0)+1;view.binary?.dispose?.();view.universal?.dispose?.();Object.assign(view,{busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,initialized:false,detail:false,sheetWindow:null,documentReference:null});}
+        const view=googleAppViews[id];if(view){view.operation=(view.operation||0)+1;view.binary?.dispose?.();view.universal?.dispose?.();Object.assign(view,{busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,mailbox:null,initialized:false,detail:false,sheetWindow:null,documentReference:null});}
         if(id==='slack'){slack.generation++;slack.controller?.abort();slack.universal?.dispose?.();Object.assign(slack,{items:[],channels:null,next:null,selected:null,initialized:false,busy:false,status:''});}
         if(id==='weather'){weather.generation++;weatherClient?.clear();Object.assign(weather,{initialized:false,busy:false,report:null,status:''});}
         if(connectView.app===id){connectView.generation++;connectView.pendingMedia?.close?.();connectView.pendingMedia=null;connectView.universal?.dispose?.();Object.assign(connectView,{app:'',result:null,busy:false,status:'',youtubeHistory:[],youtubeIndex:-1,youtubeQuery:''});}
@@ -1485,6 +1486,10 @@
           addControl('NEXT DAY', () => { view.dateOffset += 1; loadGoogleBrowser(state.mediaAppId); });
         }
         if (view.detail) addControl(`BACK TO ${app.collection}`, () => { view.binary?.dispose?.(); view.detail = false; loadGoogleBrowser(state.mediaAppId); });
+        if(state.mediaAppId==='gmail'&&!view.detail){
+          if(view.mailbox?.hasPrevious)addControl('PREVIOUS EMAILS',()=>void runGoogleAppCommand('gmail','SHOW PREVIOUS EMAILS'));
+          if(view.mailbox?.hasNext)addControl('NEXT EMAILS',()=>void runGoogleAppCommand('gmail','SHOW NEXT EMAILS'));
+        }
         addControl('REFRESH', () => { if (view.detail) { view.detail = false; } loadGoogleBrowser(state.mediaAppId); });
         addControl('BACK TO MEDIA', () => hud.back());
         outlet.append(controls);
@@ -1829,7 +1834,7 @@
       outlet.replaceChildren();
       for (const view of Object.values(googleAppViews)) {
         view.operation = (view.operation || 0) + 1; view.binary?.dispose?.(); view.universal?.dispose?.();
-        Object.assign(view, {busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,initialized:false,detail:false,sheetWindow:null,documentNumber:null,documentReference:null,emailNumber:null});
+        Object.assign(view, {busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,mailbox:null,initialized:false,detail:false,sheetWindow:null,documentNumber:null,documentReference:null,emailNumber:null});
       }
       weather.generation++;weather.initialized=false;weather.busy=false;weather.report=null;weather.status='';weatherClient?.clear();
       slack.generation++;slack.items=[];slack.next=null;slack.selected=null;slack.initialized=false;slack.busy=false;slack.channels=null;slack.cooldownUntil=0;slack.showOtherChannels=false;
