@@ -28,6 +28,16 @@
     if (status === 503) return 'The isolated staging connector is not configured yet. Try again after its staging prerequisites are complete.';
     return phase === 'authenticate' ? 'Passkey authentication could not be completed.' : 'The connection request could not be completed. Try again.';
   }
+  const connectOrigin = 'https://jarvis-connect-staging.hlao-xiong.workers.dev';
+  const ownerSettings = Object.freeze({resources:'/phone/resources',approvals:'/phone/approvals',activity:'/phone/security/activity',emergency:'/phone/security'});
+  function ownerDestination(search) {
+    const query=new URLSearchParams(search||''),setting=query.get('settings');
+    if(setting==='app'){
+      const app=query.get('app')||'';
+      if(/^[a-z][a-z0-9-]{1,63}$/.test(app))return connectOrigin+'/phone/settings/apps/'+app;
+    }
+    return Object.hasOwn(ownerSettings,setting)?connectOrigin+ownerSettings[setting]:'';
+  }
   function mount(documentObject, windowObject = globalThis, navigatorObject = globalThis.navigator, fetchImpl = globalThis.fetch) {
     const byId = (id) => documentObject?.getElementById?.(id);
     const authenticate = byId('staging-approve-authenticate'), logout = byId('staging-approve-logout'), status = byId('staging-approve-status');
@@ -36,6 +46,13 @@
     let deviceState=null,deviceGeneration=0,deviceBusy=false,unpairPending=null,deviceTimer=null;
     const connect = byId('staging-google-connect'), legacyReconnect = byId('staging-google-reconnect'), disconnect = byId('staging-google-disconnect');
     if (![authenticate, logout, status].every(Boolean)) return null;
+    const ownerContext=byId('staging-owner-context'), privacy=byId('staging-phone-privacy');
+    const destination=ownerDestination(windowObject.location?.search);
+    if(destination&&ownerContext&&byId('staging-owner-context-action')){
+      ownerContext.hidden=false;
+      byId('staging-owner-context-action').append(authenticate);
+      authenticate.textContent='VERIFY WITH PASSKEY';
+    }
     const config = trustedConfig(windowObject); let authenticated = false; let busy = false; let grant = null; let reconnectApps = [];
     const label = (button,selector,value) => { const span=button?.querySelector?.(selector); if(span)span.textContent=value;else if(button)button.textContent=value; };
     const deviceLabel = value => label(deviceButton,'[data-device-action]',value);
@@ -46,6 +63,7 @@
       [googleSection,youtubeSection].filter(Boolean).forEach(section=>{section.hidden=!visible||unified&&!legacy;});
       if(settings)settings.hidden=!unified;
       logout.hidden=!visible;authenticate.hidden=visible;
+      if(privacy){privacy.hidden=!visible;if(!visible)privacy.open=false;}
       if(!visible){
         deviceGeneration++;deviceState=null;deviceBusy=false;unpairPending=null;
         grant=null;reconnectApps=[];
@@ -55,7 +73,7 @@
         deviceTimer=null;
         if(deviceChoiceLabel)deviceChoiceLabel.hidden=true;
         deviceChoice?.replaceChildren();
-        if(deviceStatus){deviceStatus.textContent='Sign in on this phone to check glasses status.';deviceStatus.removeAttribute?.('data-connected');}
+        if(deviceStatus){deviceStatus.textContent='Verify your identity to view glasses status.';deviceStatus.removeAttribute?.('data-connected');}
         if(deviceButton)deviceButton.hidden=true;
         if(sessionButton)sessionButton.hidden=true;
       }
@@ -188,7 +206,15 @@
     // a pending verified release. It is not activated automatically.
     try { navigatorObject?.serviceWorker?.register?.('./service-worker.js', { updateViaCache: 'none' }).then((registration) => registration.update?.()).catch(() => {}); } catch {}
     youtubeManage?.addEventListener('click', () => { if (config.youtubeUrl) windowObject.location.assign(config.youtubeUrl); else say('YouTube staging is not configured yet. No production account was opened.'); });
-    authenticate.addEventListener('click', async () => { setBusy(true); say('Requesting a passkey authentication challenge…'); try { const approvedGlasses = await authenticateOwner(); authenticated = true; showHub(true);void refreshDevices();if(!unified||legacy) await refreshGoogle(); setBusy(false); say(approvedGlasses ? `Authenticated. Unlocked ${approvedGlasses} registered glasses request${approvedGlasses === 1 ? '' : 's'}.` : 'Authenticated. Manage phone-owned service connections below.'); } catch (error) { authenticated = false; showHub(false); setBusy(false); say(messageFor(error, 'authenticate')); } });
+    for(const link of documentObject.querySelectorAll?.('[data-owner-setting]')||[]){
+      link.addEventListener('click',event=>{
+        const setting=link.dataset.ownerSetting;
+        if(authenticated||!Object.hasOwn(ownerSettings,setting))return;
+        event.preventDefault();
+        windowObject.location.assign(HUD_ORIGIN+'/staging-apps-connect?settings='+encodeURIComponent(setting));
+      });
+    }
+    authenticate.addEventListener('click', async () => { setBusy(true); say('Requesting a passkey authentication challenge…'); try { const approvedGlasses = await authenticateOwner(); if(destination){windowObject.location.assign(destination);return;} authenticated = true; showHub(true);void refreshDevices();if(!unified||legacy) await refreshGoogle(); setBusy(false); say(approvedGlasses ? `Authenticated. Unlocked ${approvedGlasses} registered glasses request${approvedGlasses === 1 ? '' : 's'}.` : 'Authenticated. Manage phone-owned service connections below.'); } catch (error) { authenticated = false; showHub(false); setBusy(false); say(messageFor(error, 'authenticate')); } });
     connect?.addEventListener('click', () => { void connectGoogle(); });
     showGlassesApproval?.addEventListener('click', () => { if (glassesApproval) glassesApproval.hidden = false; showGlassesApproval.hidden = true; });
     // Transitional compatibility for a predecessor document cached by an old
@@ -210,6 +236,7 @@
       try {
         if(unified&&!legacy)await request(config.authWorker,'/v1/session',undefined,{method:'GET'});
         else{await establishConnectedAppsSession();await refreshGoogle();}
+        if(destination){windowObject.location.assign(destination);return true;}
         authenticated = true; showHub(true);void refreshDevices();
         say('Phone session restored. Connection status refreshed.');
         return true;
@@ -231,6 +258,6 @@
     return { state: () => authenticated ? 'authenticated' : 'unauthenticated', refreshGoogle };
   }
   function autoMount(windowObject = globalThis) { const documentObject = windowObject.document; const start = () => { try { mount(documentObject, windowObject, windowObject.navigator || globalThis.navigator, windowObject.fetch || globalThis.fetch); } catch {} }; if (!documentObject) return false; if (documentObject.readyState === 'loading') { documentObject.addEventListener('DOMContentLoaded', start, { once: true }); return true; } start(); return true; }
-  return { mount, autoMount, trustedConfig, messageFor, youtubeUrl, APPS };
+  return { mount, autoMount, trustedConfig, messageFor, youtubeUrl, ownerDestination, APPS };
 }));
 if (typeof document !== 'undefined') globalThis.jarvisStagingConnections?.autoMount(globalThis);
