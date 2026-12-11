@@ -1293,11 +1293,11 @@
     const chatReadApps=new Set();
     const managed=authConfig.applicationManagement===true&&Boolean(globalThis.JarvisAppManagement);
     const appClient=managed?globalThis.JarvisAppManagement.createClient({youtubeManaged:authConfig.youtubeManagement===true}):null;
-    const connectView={app:'',tool:'',input:{},result:null,status:'',busy:false,generation:0,youtubeHistory:[],youtubeIndex:-1,youtubeQuery:''};
+    const connectView={app:'',tool:'',input:{},result:null,status:'',busy:false,generation:0,youtubeHistory:[],youtubeIndex:-1,youtubeQuery:'',youtubePlayOnReady:false};
     const readConnect=async(app,tool,input={limit:10},navigation=null)=>{
-      if(!appClient||connectView.busy)return;const generation=++connectView.generation;Object.assign(connectView,{app:app.id,tool,input,busy:true,status:'Loading read-only content…'});render(hud.snapshot());
+      if(!appClient||connectView.busy)return;const generation=++connectView.generation;Object.assign(connectView,{app:app.id,tool,input,busy:true,status:'Loading read-only content…',youtubePlayOnReady:false});render(hud.snapshot());
       try{const result=await visualScope.request('connect:'+app.id,signal=>appClient.read(app.id,tool,input,signal));if(generation!==connectView.generation)return;connectView.result=result;connectView.status=result.items.length?'Read-only bounded content':'No results.';
-        if(app.id==='youtube'){if(Number.isInteger(navigation))connectView.youtubeIndex=navigation;else if(navigation!=='refresh'){const entry={tool,input:{...input}},previous=connectView.youtubeHistory[connectView.youtubeIndex];if(!previous||JSON.stringify(previous)!==JSON.stringify(entry)){connectView.youtubeHistory=connectView.youtubeHistory.slice(0,connectView.youtubeIndex+1);connectView.youtubeHistory.push(entry);if(connectView.youtubeHistory.length>16)connectView.youtubeHistory.shift();connectView.youtubeIndex=connectView.youtubeHistory.length-1;}}}}
+        if(app.id==='youtube'){connectView.youtubePlayOnReady=tool==='get_video'&&navigation===null;if(Number.isInteger(navigation))connectView.youtubeIndex=navigation;else if(navigation!=='refresh'){const entry={tool,input:{...input}},previous=connectView.youtubeHistory[connectView.youtubeIndex];if(!previous||JSON.stringify(previous)!==JSON.stringify(entry)){connectView.youtubeHistory=connectView.youtubeHistory.slice(0,connectView.youtubeIndex+1);connectView.youtubeHistory.push(entry);if(connectView.youtubeHistory.length>16)connectView.youtubeHistory.shift();connectView.youtubeIndex=connectView.youtubeHistory.length-1;}}}}
       catch(error){if(generation===connectView.generation){connectView.result=null;connectView.status='Content unavailable. Code: '+(error.message||'APP_SERVICE_UNAVAILABLE');}}
       finally{if(generation===connectView.generation){connectView.busy=false;render(hud.snapshot());}}
     };
@@ -1316,14 +1316,39 @@
       const nav=make('nav','hud-youtube-nav','');nav.setAttribute('aria-label','YouTube sections');for(const [id,title] of [['list_subscriptions','SUBSCRIPTIONS'],['search_videos','SHORTS']]){if(!toolAvailable(id))continue;const button=action(title,()=>void readConnect(app,id,id==='search_videos'?{query:'#shorts',limit:10}:{limit:10}),'action hud-youtube-tab');button.setAttribute('aria-pressed',String(connectView.tool===id&&(id!=='search_videos'||connectView.input.query==='#shorts')));nav.append(button);}
       outlet.append(header,status,form,nav);
       const result=connectView.busy?null:connectView.result,video=connectView.tool==='get_video'?result?.items?.[0]:null;
+      let playControl;
       if(video?.media?.provider==='youtube'&&/^[A-Za-z0-9_-]{11}$/.test(video.media.id)){
         const host=make('section','hud-youtube-media','');host.tabIndex=0;host.dataset.appFocus='true';host.setAttribute('aria-label','YouTube video player');outlet.append(make('h2','hud-youtube-video-title',video.title||'YouTube video'),host);
-        const id=video.media.id,resource='youtube-video-'+id,scope=visualScope;
+        const id=video.media.id,resource='youtube-video-'+id,scope=visualScope,shouldStart=connectView.youtubePlayOnReady;
+        connectView.youtubePlayOnReady=false;
+        let playCurrent;
+        playControl=action('PLAY',()=>playCurrent?.());playControl.disabled=true;
         queueMicrotask(()=>void mountVisual(host,{version:1,type:'media',title:video.title||'YouTube video',resource,coverage:{complete:true}},connectView,{nativeControls:true,openMedia:async requested=>{
           if(requested!==resource||scope!==visualScope||!scope.valid()||!host.isConnected)throw Error('MEDIA_UNAUTHORIZED');
           const container=make('div','hud-youtube-player-shell',''),target=make('div','','');container.append(target);host.append(container);
-          const player=globalThis.jarvisYouTube.createPlayerController({document,window:globalThis,container:target,onStateChange:event=>{if(host.isConnected)status.textContent=event.detail||event.state;}}),unregister=scope.register(()=>player.close());connectView.pendingMedia=player;
-          host.addEventListener('keydown',event=>{if(event.target!==host||!['Enter',' '].includes(event.key))return;event.preventDefault();event.stopPropagation();if(scope===visualScope&&scope.valid()&&hud.apps().some(a=>a.id===app.id&&a.revision===app.revision))event.key==='Enter'?player.play():player.pause();});
+          const authorized=()=>host.isConnected&&scope===visualScope&&scope.valid()&&hud.apps().some(a=>a.id===app.id&&a.revision===app.revision);
+          const stopAutomaticPlayback=()=>{visibility?.disconnect();visibility=null;};
+          let visibility;
+          const player=globalThis.jarvisYouTube.createPlayerController({document,window:globalThis,container:target,onStateChange:event=>{
+            if(event.state==='closed'||event.state==='error')stopAutomaticPlayback();
+            if(!authorized())return;
+            status.textContent=event.detail||event.state;
+            if(event.state==='error'||event.state==='closed')playControl.disabled=true;
+            if(event.state!=='ready')return;
+            playControl.disabled=false;
+            const frame=container.querySelector('iframe');
+            // Try once for a new selection, when the actual player is visible.
+            // The browser may still require direct interaction with the iframe.
+            if(!shouldStart||!frame||document.hidden||typeof globalThis.IntersectionObserver!=='function')return;
+            visibility=new globalThis.IntersectionObserver(entries=>{
+              if(!visibility||!entries.some(entry=>entry.isIntersecting&&entry.intersectionRatio>0.5))return;
+              stopAutomaticPlayback();
+              if(authorized()&&!document.hidden)player.play();
+            },{threshold:0.51});
+            visibility.observe(frame);
+          }}),unregister=scope.register(()=>player.close());connectView.pendingMedia=player;
+          playCurrent=()=>{if(authorized()){stopAutomaticPlayback();player.play();}};
+          host.addEventListener('keydown',event=>{if(event.target!==host||!['Enter',' '].includes(event.key))return;event.preventDefault();event.stopPropagation();if(event.key==='Enter')playCurrent();else if(authorized())player.pause();});
           try{if(await player.load(id)!==true||!host.isConnected||scope!==visualScope||!scope.valid()||!hud.apps().some(a=>a.id===app.id&&a.revision===app.revision)){player.close();throw Error('MEDIA_UNAVAILABLE');}return player;}finally{unregister();if(connectView.pendingMedia===player)connectView.pendingMedia=null;}
         }}).then(()=>{if(host.isConnected){host.focus({preventScroll:true});host.scrollIntoView({block:'center'});}}).catch(()=>{if(host.isConnected)host.textContent='Playback unavailable. Refresh or Back.';}));
       }else if(result){
@@ -1335,6 +1360,7 @@
       const navigation=make('nav','hud-youtube-browse','');navigation.setAttribute('aria-label','YouTube navigation');
       for(const [label,delta] of [['BACK',-1],['FORWARD',1]]){const index=connectView.youtubeIndex+delta,entry=connectView.youtubeHistory[index],button=action(label,()=>{if(entry)void readConnect(app,entry.tool,entry.input,index);});button.disabled=connectView.busy||!entry;navigation.append(button);}
       navigation.append(action('REFRESH',()=>void readConnect(app,connectView.tool||'list_subscriptions',connectView.input,'refresh')));
+      if(playControl)navigation.append(playControl);
       const back=action('BACK TO MEDIA',()=>hud.leaveConnect('media'));back.disabled=false;const main=action('MAIN MENU',()=>hud.leaveConnect('menu'));main.disabled=false;outlet.append(navigation,back,main);
     };
 

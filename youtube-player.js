@@ -47,6 +47,7 @@
     let player = null;
     let videoId = '';
     let closed = true;
+    let ready = false;
     let loadGeneration = 0;
     const loadApi = apiLoader || (() => loadIframeApi({ document, window }));
     const notify = (state, detail = '') => onStateChange({ state, detail, videoId, url: videoId ? canonicalWatchUrl(videoId) : '' });
@@ -59,19 +60,40 @@
       player = null;
       videoId = parsed.videoId;
       closed = false;
+      ready = false;
       notify('loading', 'Loading the YouTube player…');
       try {
         const YT = await loadApi();
         if (!YT?.Player || closed || generation !== loadGeneration) return false;
         if (container) container.replaceChildren?.();
+        const current = event => !closed && generation === loadGeneration && event?.target === player;
         player = new YT.Player(container, {
           videoId,
           playerVars: { autoplay: 0, playsinline: 1, rel: 0 },
           events: {
-            onReady: (event) => { if (!closed && event?.target === player) notify('ready', 'Player ready.'); },
-            onError: () => { if (!closed) notify('error', 'YouTube could not embed this video. Try another video.'); },
+            onReady: (event) => {
+              if (!current(event)) return;
+              ready = true;
+              notify('ready', 'Player ready. Use Play to start playback.');
+            },
+            onAutoplayBlocked: (event) => {
+              if (current(event)) notify('blocked', 'Playback was blocked. Use the Play control inside YouTube to start.');
+            },
+            onError: (event) => {
+              if (!current(event)) return;
+              ready = false;
+              const detail = {
+                2: 'YouTube rejected this video ID.',
+                5: 'YouTube could not play this video in this browser.',
+                100: 'This YouTube video is unavailable.',
+                101: 'YouTube does not allow this video to play in an embed.',
+                150: 'YouTube does not allow this video to play in an embed.',
+                153: 'YouTube could not verify the embedding site.',
+              }[event.data] || 'YouTube could not embed this video. Try another video.';
+              notify('error', detail);
+            },
             onStateChange: (event) => {
-              if (closed || event?.target !== player) return;
+              if (!current(event)) return;
               const states = YT.PlayerState || {};
               if (event.data === states.PLAYING) notify('playing', 'Playing.');
               else if (event.data === states.PAUSED) notify('paused', 'Paused.');
@@ -81,19 +103,19 @@
         });
         return true;
       } catch {
-        if (!closed) notify('error', 'The YouTube player could not load. Check your connection and try again.');
+        if (!closed && generation === loadGeneration) notify('error', 'The YouTube player could not load. Check your connection and try again.');
         return false;
       }
     }
 
-    function play() { if (!player || closed) return false; player.playVideo?.(); return true; }
+    function play() { if (!player || closed || !ready) return false; player.playVideo?.(); return true; }
     function pause() { if (!player || closed) return false; player.pauseVideo?.(); return true; }
     function position() { const value = Number(player?.getCurrentTime?.()); return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0; }
     function duration() { const value = Number(player?.getDuration?.()); return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0; }
     function seek(seconds) { const value = Number(seconds); if (!player || closed || !Number.isFinite(value) || value < 0) return false; player.seekTo?.(value, true); return true; }
     function setVolume(value) { const volume = Number(value); if (!player || closed || !Number.isFinite(volume)) return false; player.setVolume?.(Math.max(0, Math.min(100, Math.round(volume)))); return true; }
     function volume() { const value = Number(player?.getVolume?.()); return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 100; }
-    function close() { loadGeneration += 1; closed = true; player?.destroy?.(); player = null; videoId = ''; if (container) container.replaceChildren?.(); notify('closed', 'YouTube closed.'); }
+    function close() { loadGeneration += 1; closed = true; ready = false; player?.destroy?.(); player = null; videoId = ''; if (container) container.replaceChildren?.(); notify('closed', 'YouTube closed.'); }
     return { load, play, pause, position, duration, seek, setVolume, volume, close, get videoId() { return videoId; }, get active() { return !closed; } };
   }
 
