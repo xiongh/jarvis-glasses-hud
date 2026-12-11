@@ -168,3 +168,54 @@ html[data-jarvis-auth-enabled="true"] body[data-jarvis-session="checking_session
 .phone-hub #staging-device-status[data-connected="true"] { color: #9bd7ad; }
 .phone-hub :is(a, button, summary, select):focus-visible { outline: 2px solid #91e4ef; outline-offset: 3px; }
 .phone-hub button[hidden], .phone-hub label[hidden] { display: none; }
+
+
+/* Phone Hub cards share the staging app settings palette. */
+.phone-hub-page {
+  --hub-bg: #090d13;
+  --hub-card: #121b25;
+  --hub-border: #29394a;
+  --hub-text: #eaf3fb;
+  --hub-muted: #b0c0d0;
+  --hub-accent: #93dcec;
+  --hub-positive: #a5dfb6;
+  --hub-radius: 16px;
+  --hub-gap: 12px;
+  background: var(--hub-bg);
+  color: var(--hub-text);
+}
+.phone-hub-page .phone-hub {
+  width: min(100%, 42rem);
+  margin: 0 auto;
+  padding: clamp(1rem, 5vw, 2rem);
+  border: 0;
+  background: transparent;
+}
+.phone-hub-page .phone-hub h1 { font-size: clamp(1.65rem, 6vw, 2.25rem); margin: .35em 0; }
+.phone-hub-page .phone-hub :is(section, aside, #staging-phone-privacy) {
+  margin-top: var(--hub-gap);
+  padding: 14px;
+  background: var(--hub-card);
+  border: 1px solid var(--hub-border);
+  border-radius: var(--hub-radius);
+}
+.phone-hub-page .phone-hub :is(h2, h3) { margin: 0 0 .45rem; }
+.phone-hub-page .phone-hub .phone-security-links { gap: 0; margin-block: 0; }
+.phone-hub-page .phone-hub .phone-security-links a {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  padding: .55rem 0;
+  gap: 8px;
+  border: 0;
+  border-bottom: 1px solid var(--hub-border);
+  border-radius: 0;
+  background: transparent;
+  text-align: start;
+  color: var(--hub-text);
+  text-decoration: none;
+}
+.phone-hub-page .phone-hub .phone-security-links a::after { content: "›"; margin-inline-start: auto; color: var(--hub-accent); }
+.phone-hub-page .phone-hub button.action { padding: 10px 14px; border: 1px solid var(--hub-border); border-radius: 12px; background: #182938; }
+.phone-hub-page .phone-hub :is(details, .hub-back) { margin-top: var(--hub-gap); }
+.phone-hub-page .phone-hub #staging-device-status[data-connected="true"] { color: var(--hub-positive); }
