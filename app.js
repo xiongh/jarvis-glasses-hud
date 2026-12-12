@@ -167,9 +167,13 @@
   function googleSheetGrid(content, limit = 12) {
     return String(content || '').split(/\r?\n/).filter(Boolean).slice(0, limit).map((line) => line.split('|').map((cell) => cell.trim().slice(0, 120)).slice(0, 8)).filter((row) => row.length > 0);
   }
+  function safePdfEntries(values) {
+    return Array.isArray(values)?values.slice(0,4).filter(pdf=>typeof pdf?.title==='string'&&(pdf.available===false||pdf.available===true&&/^[A-Za-z0-9_-]{43}$/.test(pdf.ref||''))).map(pdf=>({title:pdf.title.trim().slice(0,100)||'PDF attachment',available:pdf.available,...(pdf.available?{ref:pdf.ref}:{})})):[];
+  }
   function safeGoogleViewer(value) {
     if (!value || !['calendar-event', 'task', 'document', 'sheet', 'pdf', 'text', 'table'].includes(value.kind) || typeof value.title !== 'string' || typeof value.text !== 'string') return null;
     const viewer = { kind: value.kind, title: value.title.slice(0, 180), text: value.text.slice(0, 6000) };
+    if(value.kind==='document'&&Array.isArray(value.pdfs))viewer.pdfs=safePdfEntries(value.pdfs);
     if(value.document&&Number.isInteger(value.document.startBlock)&&Number.isInteger(value.document.totalBlocks)&&value.document.totalBlocks<=10000&&typeof value.document.complete==='boolean')viewer.document={startBlock:value.document.startBlock,totalBlocks:value.document.totalBlocks,nextBlock:Number.isInteger(value.document.nextBlock)?value.document.nextBlock:null,complete:value.document.complete};
     if (Array.isArray(value.blocks)) viewer.blocks = value.blocks.filter((block) => block && ['heading', 'paragraph', 'list', 'table'].includes(block.kind) && typeof block.text === 'string').slice(0, 60).map((block) => ({ kind: block.kind, text: block.text.slice(0, 1000) }));
     if (value.sheet && Array.isArray(value.sheet.tabs) && Array.isArray(value.sheet.rows)) viewer.sheet = { tabs: value.sheet.tabs.filter((tab) => typeof tab === 'string').slice(0, 20), activeTab: typeof value.sheet.activeTab === 'string' ? value.sheet.activeTab.slice(0, 120) : '', tabIndex: Number.isInteger(value.sheet.tabIndex) ? Math.max(0, Math.min(19, value.sheet.tabIndex)) : 0, startRow: Number.isInteger(value.sheet.startRow) ? value.sheet.startRow : 1, columnStart: Number.isInteger(value.sheet.columnStart) ? Math.max(1, Math.min(16384, value.sheet.columnStart)) : 1, ...(Number.isInteger(value.sheet.totalRows)?{totalRows:Math.max(0,Math.min(1000000,value.sheet.totalRows))}:{}), ...(Number.isInteger(value.sheet.totalColumns)?{totalColumns:Math.max(0,Math.min(16384,value.sheet.totalColumns))}:{}), rows: value.sheet.rows.filter(Array.isArray).slice(0, 50).map((row) => row.filter((cell) => typeof cell === 'string').slice(0, 26).map((cell) => cell.slice(0, 240))) };
@@ -192,6 +196,7 @@
       if (images.length) email.images = images;
     }
     if (value.blockedAttachment === true) email.blockedAttachment = true;
+    if (Array.isArray(value.pdfs)) email.pdfs = safePdfEntries(value.pdfs);
     if(value.pagination && Number.isInteger(value.pagination.startBlock) && Number.isInteger(value.pagination.totalBlocks) && value.pagination.totalBlocks<=1000 && value.pagination.startBlock>=0 && value.pagination.startBlock<value.pagination.totalBlocks && (value.pagination.nextBlock===null || Number.isInteger(value.pagination.nextBlock)&&value.pagination.nextBlock>value.pagination.startBlock&&value.pagination.nextBlock<value.pagination.totalBlocks)) email.pagination={...value.pagination};
     return email;
   }
@@ -875,6 +880,23 @@
       async authorize({signal} = {}) { const handoff = await request(authWorker, '/v1/connected-apps/handoff', { method: 'POST', body: {}, handoff: true, signal, stage: 'handoff-issuance' }); if (!/^[A-Za-z0-9_-]{43}$/.test(handoff.handoff || '')) { const error = new Error('Owner authorization failed.'); error.category = 'invalid-handoff-response'; onDiagnostic({ stage: 'handoff-issuance', state: 'failed', category: error.category }); throw error; } return request(appsWorker, '/v1/owner/session/handoff', { method: 'POST', body: { handoff: handoff.handoff }, handoff: true, signal, stage: 'handoff-redemption' }); },
       status: () => request(appsWorker, '/v1/owner/google/grant', { stage: 'google-grant-status' }),
       restoreDeviceCapability: () => request(appsWorker, '/v1/device/google/restore', { method: 'POST', body: {}, csrf: true, stage: 'device-capability-restore' }),
+      async gmailPdf(ref, {signal} = {}) {
+        if (!deviceReadOnly || !/^[A-Za-z0-9_-]{43}$/.test(ref)) throw Error('PDF_REFERENCE_INVALID');
+        const response=await fetchImpl(`${appsWorker}/v1/device/google/gmail/pdf`,{method:'POST',credentials:'include',mode:'cors',cache:'no-store',referrerPolicy:'no-referrer',signal,headers:{'X-Jarvis-HUD':'connected-apps','Content-Type':'application/json'},body:JSON.stringify({ref})});
+        if (response.status===401 || response.status===403) throw Error('PDF_ACCESS_DENIED');
+        const limit=1048576, size=Number(response.headers.get('Content-Length'));
+        if(!response.ok||response.headers.get('Content-Type')!=='application/pdf'||!Number.isInteger(size)||size<8||size>limit||!response.body)throw Error('PDF_UNAVAILABLE');
+        const reader=response.body.getReader(),bytes=new Uint8Array(size);let offset=0;
+        try {
+          for (;;) {
+            const chunk=await reader.read();if(chunk.done)break;
+            if(offset+chunk.value.length>size)throw Error('PDF_UNAVAILABLE');
+            bytes.set(chunk.value,offset);offset+=chunk.value.length;
+          }
+        } finally { await reader.cancel().catch(()=>{});reader.releaseLock(); }
+        if(offset!==size||!/^%PDF-\d\.\d/.test(new TextDecoder().decode(bytes.subarray(0,8))))throw Error('PDF_UNSUPPORTED');
+        return {blob:new Blob([bytes],{type:'application/pdf'}),mime:'application/pdf'};
+      },
       readCommand: async (message, { signal } = {}) => {
         let timeZone = 'UTC'; try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || timeZone; } catch {}
         const value = await request(appsWorker, deviceReadOnly ? '/v1/device/google/commands' : '/v1/owner/google/commands', { method: 'POST', body: { message: String(message || '').trim(), timeZone }, csrf: true, signal, stage: 'google-read-command' });
@@ -1044,6 +1066,47 @@
     const visualRegistry = globalThis.JarvisVisualRenderers?.createRegistry({calendar:{layout:calendarLayout,displayRange:calendarDisplayRange,hourLabel:calendarHourLabel,displayTime:calendarDisplayTime}});
     const mountVisual = async (host, model, view, extra = {}) => { const scope=visualScope; if(!scope?.valid()||!visualRegistry)return; const instance=await visualRegistry.mount(host,model,{scope,key:stateKey(model),isAuthorized:()=>scope===visualScope&&scope.valid(),controls:()=>[...outlet.querySelectorAll('[data-app-focus]')],onBack:()=>hud.back(),...extra}); if(scope!==visualScope||!scope.valid()||!host.isConnected){instance.dispose();return;}view.universal=instance; };
     const stateKey = model => model.type+':'+model.title;
+    const openProtectedPdf = (view, pdf, button, {resource,readRange} = {}) => {
+      const scope=visualScope;
+      if(!scope?.valid()||!button.isConnected||view.closePdf)return;
+      const dialog=document.createElement('dialog'),host=document.createElement('section'),back=document.createElement('button');
+      dialog.className='universal-pdf-dialog';dialog.setAttribute('aria-label',pdf.title);dialog.dataset.protectedPdf='true';
+      host.className='google-viewer universal-pdf-preview';host.textContent='LOADING PDF…';
+      back.className='action';back.type='button';back.textContent='BACK';back.dataset.appFocus='true';
+      const controller=new AbortController(),key='pdf:'+pdf.ref;let instance,closed=false,unregister,delivery;
+      const authorized=()=>!closed&&scope===visualScope&&scope.valid()&&button.isConnected;
+      const close=()=>{
+        if(closed)return;const restore=authorized();closed=true;controller.abort();scope.cancel(key);unregister?.();delivery?.dispose();instance?.dispose();dialog.remove();view.closePdf=null;
+        if(restore)button.focus({preventScroll:true});
+      };
+      view.closePdf=close;unregister=scope.register(close);
+      back.addEventListener('click',close);dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
+      dialog.append(host,back);outlet.append(dialog);dialog.showModal();back.focus({preventScroll:true});
+      view.pdfPositions??=new Map();
+      const rangeSource=readRange?async ref=>{
+        if(ref!==pdf.ref||!authorized())throw Error('PDF_ACCESS_DENIED');
+        delivery=new globalThis.JarvisVisualDelivery.Delivery(scope);
+        delivery.register(ref,{mime:'application/pdf',read:readRange});
+        const first=await delivery.range(ref,0,262144);
+        return {total:first.total,first:first.bytes,requestRange:(offset,length)=>delivery.range(ref,offset,length)};
+      }:undefined;
+      void(async()=>{
+        if(!globalThis.JarvisPdfPreview)await import('./staging-pdf-viewer.js');
+        if(!authorized())return;
+        instance=await visualRegistry.mount(host,{version:1,type:'pdf',title:pdf.title,resource:pdf.ref,mime:'application/pdf',coverage:{complete:true}},{
+          scope,key,isAuthorized:authorized,resource,rangeSource,onBack:close,controls:()=>[...dialog.querySelectorAll('button')],pdfSignal:controller.signal,
+          initialPdfState:view.pdfPositions.get(pdf.ref),onPdfState:state=>{
+            if(!authorized())return;
+            if(view.pdfPositions.size>=8&&!view.pdfPositions.has(pdf.ref))view.pdfPositions.delete(view.pdfPositions.keys().next().value);
+            view.pdfPositions.set(pdf.ref,state);
+          }
+        });
+        if(authorized())instance.scrollElement?.focus({preventScroll:true});else instance.dispose();
+      })().catch(error=>{
+        if(authorized())host.textContent=error?.message==='PDF_ACCESS_DENIED'?'PDF ACCESS ENDED':error?.message==='PDF_UNSUPPORTED'||host.textContent.includes('PASSWORD PROTECTED')?'PDF FORMAT UNSUPPORTED':'PDF UNAVAILABLE · REOPEN TO RETRY';
+      });
+      return close;
+    };
     const googleAppViews = Object.fromEntries(Object.keys(GOOGLE_APP_SCREENS).map((id) => [id, { busy: false, status: 'RESTORING PHONE-MANAGED CONNECTION…', result: '', calendar: null, email: null, viewer: null, binary: null, viewerStatus: null, viewerReceipt: null, initialized: false, detail: false, dateOffset: 0 }]));
     const localCalendarDate = (offset = 0) => { const value = new Date(); value.setDate(value.getDate() + offset); return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; };
     const googleBrowseCommand = (appId, view) => appId === 'calendar' ? `WHAT'S ON MY CALENDAR FOR ${localCalendarDate(view.dateOffset)}?` : GOOGLE_APP_SCREENS[appId]?.initial || '';
@@ -1393,7 +1456,7 @@
         if(ids.some(id=>GOOGLE_APP_SCREENS[id]))conversations.glm=conversations.glm.filter(item=>item.kind!=='google');for(const id of ids)chatReadApps.delete(id);
       }
       for(const id of ids){visualScope?.cancel('google:'+id);visualScope?.cancel('connect:'+id);
-        const view=googleAppViews[id];if(view){view.operation=(view.operation||0)+1;view.binary?.dispose?.();view.universal?.dispose?.();Object.assign(view,{busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,mailbox:null,initialized:false,detail:false,sheetWindow:null,documentReference:null});}
+        const view=googleAppViews[id];if(view){view.operation=(view.operation||0)+1;view.closePdf?.();view.pdfPositions?.clear();view.binary?.dispose?.();view.universal?.dispose?.();Object.assign(view,{busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,mailbox:null,initialized:false,detail:false,sheetWindow:null,documentReference:null});}
         if(id==='slack'){slack.generation++;slack.controller?.abort();slack.universal?.dispose?.();Object.assign(slack,{items:[],channels:null,next:null,selected:null,initialized:false,busy:false,status:''});}
         if(id==='weather'){weather.generation++;weatherClient?.clear();Object.assign(weather,{initialized:false,busy:false,report:null,status:''});}
         if(connectView.app===id){connectView.generation++;connectView.pendingMedia?.close?.();connectView.pendingMedia=null;connectView.universal?.dispose?.();Object.assign(connectView,{app:'',result:null,busy:false,status:'',youtubeHistory:[],youtubeIndex:-1,youtubeQuery:''});}
@@ -1591,7 +1654,7 @@
                   }
                   else if (view.binary.kind === 'pdf-range') { if (!globalThis.JarvisPdfPreview?.renderRange) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.renderRange) throw new Error('PDF renderer unavailable'); const renderer = await globalThis.JarvisPdfPreview.renderRange(view.binary, binary); view.binary.dispose = () => renderer.dispose(); }
                   else if (mime === 'application/pdf') { if (!globalThis.JarvisPdfPreview?.render) await import('./staging-pdf-viewer.js'); if (!globalThis.JarvisPdfPreview?.render) throw new Error('PDF renderer unavailable'); const renderer = await globalThis.JarvisPdfPreview.render(view.binary.blob, binary); view.binary.dispose = () => renderer.dispose(); }
-                  else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && visualRegistry) { const ref='document-'+crypto.randomUUID().replaceAll('-',''); await mountVisual(binary,{version:1,type:'document',title:'Document',resource:ref,mime,coverage:{complete:false,limitation:'Read-only document preview.'}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};}}); }
+                  else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && visualRegistry) { const ref='document-'+crypto.randomUUID().replaceAll('-',''); await mountVisual(binary,{version:1,type:'document',title:'Document',resource:ref,mime,coverage:{complete:false,limitation:'Read-only document preview.'}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};},openEmbeddedPdf:(pdf,blob,button)=>openProtectedPdf(view,pdf,button,{resource:async requested=>{if(requested!==pdf.ref||!visualScope.valid())throw Error('PDF_ACCESS_DENIED');return {blob,mime:'application/pdf'};}})}); }
                   else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' && globalThis.JarvisOfficePreview?.renderDocx) await globalThis.JarvisOfficePreview.renderDocx(view.binary.blob, binary);
                   else if (['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet'].includes(mime) && visualRegistry) {const ref='workbook-'+crypto.randomUUID().replaceAll('-','');await mountVisual(binary,{version:1,type:'spreadsheet',title:'Workbook',resource:ref,mime,coverage:{complete:false,limitation:'Read-only workbook preview.'}},view,{resource:async requested=>{if(requested!==ref||!visualScope.valid())throw Error('RESOURCE_UNAUTHORIZED');return {blob:view.binary.blob,mime};}});}
                   else if (['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet'].includes(mime) && globalThis.JarvisOfficePreview?.renderWorkbook) await globalThis.JarvisOfficePreview.renderWorkbook(view.binary.blob, binary);
@@ -1610,13 +1673,13 @@
               else if (visualRegistry) {
                 const type=view.viewer.kind==='task'?'tasks':view.viewer.kind==='calendar-event'?'calendar':state.mediaAppId==='contacts'?'contacts':'document';
                 const model=globalThis.JarvisVisualAdapters.legacyGoogle(view.viewer,type);
-                queueMicrotask(()=>{void mountVisual(viewer,model,view,{loadPage:async(cursor,{signal})=>{const hit=/^document-block-(\d{10})$/.exec(cursor);if(!hit)throw Error('CONTENT_REFERENCE_INVALID');const blockStart=Number(hit[1]),number=view.documentNumber||1;const result=googleConnectors?.paired()?await googleConnectors.documentPreview({target:'document',number,blockStart,resourceRef:view.documentReference,signal}):await deviceApps.readCommand('READ DOCUMENT '+number+' CONTENT PAGE '+(Math.floor(blockStart/50)+1),{signal});return globalThis.JarvisVisualAdapters.legacyGoogle(result.viewer||result);}}).then(()=>recordVisibleViewer(viewer)).catch(()=>{if(viewer.isConnected){view.status=app.title+' · CONTENT DID NOT RENDER';status.textContent=view.status;}});});
+                queueMicrotask(()=>{void mountVisual(viewer,model,view,{...(state.mediaAppId==='documents'&&googleConnectors?.paired()?{openPdf:(pdf,button)=>openProtectedPdf(view,pdf,button,{readRange:(offset,length,{signal})=>googleConnectors.documentRange(1,offset,length,{pdfRef:pdf.ref,signal})})}:{}),loadPage:async(cursor,{signal})=>{const hit=/^document-block-(\d{10})$/.exec(cursor);if(!hit)throw Error('CONTENT_REFERENCE_INVALID');const blockStart=Number(hit[1]),number=view.documentNumber||1;const result=googleConnectors?.paired()?await googleConnectors.documentPreview({target:'document',number,blockStart,resourceRef:view.documentReference,signal}):await deviceApps.readCommand('READ DOCUMENT '+number+' CONTENT PAGE '+(Math.floor(blockStart/50)+1),{signal});return globalThis.JarvisVisualAdapters.legacyGoogle(result.viewer||result);}}).then(()=>recordVisibleViewer(viewer)).catch(()=>{if(viewer.isConnected){view.status=app.title+' · CONTENT DID NOT RENDER';status.textContent=view.status;}});});
               } else String(view.viewer.text).split(/\n{1,2}/).filter(Boolean).forEach(line=>viewer.append(make('p','google-viewer-line',line)));
               outlet.append(viewer); recordVisibleViewer(viewer); queueMicrotask(() => { viewer.focus?.(); viewer.scrollIntoView?.({ block: 'nearest' }); });
             } else if (view.detail && state.mediaAppId === 'gmail' && view.email) {
               const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message'); email.tabIndex = 0; email.dataset.appFocus = 'true';
               outlet.append(email);
-              if(visualRegistry){const model=globalThis.JarvisVisualAdapters.legacyGoogle({email:view.email});queueMicrotask(()=>{void mountVisual(email,model,view,{loadPage:async(cursor,{signal})=>{const hit=/^email-block-(\d{10})$/.exec(cursor);if(!hit)throw Error('CONTENT_REFERENCE_INVALID');const command='READ EMAIL '+(view.emailNumber||1)+' CONTENT PAGE '+(Math.floor(Number(hit[1])/50)+1);const result=managedGmail?await readAuthorizedGmail(command,signal):googleConnectors?.paired()?await googleConnectors.runCommand(command,{structured:true,signal}):await deviceApps.readCommand(command,{signal});const email=safeGoogleEmail(result.email);if(!email)throw Error('CONTENT_DID_NOT_RENDER');return globalThis.JarvisVisualAdapters.legacyGoogle({email});}}).then(()=>{recordVisibleViewer(email);email.focus?.();email.scrollIntoView?.({block:'nearest'});}).catch(()=>{if(email.isConnected){view.status='GMAIL · CONTENT DID NOT RENDER';status.textContent=view.status;}});});}
+              if(visualRegistry){const model=globalThis.JarvisVisualAdapters.legacyGoogle({email:view.email});queueMicrotask(()=>{void mountVisual(email,model,view,{...(managedGmail?{openPdf:(pdf,button)=>openProtectedPdf(view,pdf,button,{resource:(ref,options)=>deviceApps.gmailPdf(ref,options)})}:{}),loadPage:async(cursor,{signal})=>{const hit=/^email-block-(\d{10})$/.exec(cursor);if(!hit)throw Error('CONTENT_REFERENCE_INVALID');const command='READ EMAIL '+(view.emailNumber||1)+' CONTENT PAGE '+(Math.floor(Number(hit[1])/50)+1);const result=managedGmail?await readAuthorizedGmail(command,signal):googleConnectors?.paired()?await googleConnectors.runCommand(command,{structured:true,signal}):await deviceApps.readCommand(command,{signal});const email=safeGoogleEmail(result.email);if(!email)throw Error('CONTENT_DID_NOT_RENDER');return globalThis.JarvisVisualAdapters.legacyGoogle({email});}}).then(()=>{recordVisibleViewer(email);email.focus?.();email.scrollIntoView?.({block:'nearest'});}).catch(()=>{if(email.isConnected){view.status='GMAIL · CONTENT DID NOT RENDER';status.textContent=view.status;}});});}
               else {email.append(make('h2','google-email-subject',view.email.subject||'(no subject)'),make('p','google-email-body',view.email.body));recordVisibleViewer(email);}
             } else if (view.detail) {
               const missing = make('p', 'google-render-error', view.result || 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);
@@ -1881,7 +1944,7 @@
       clearYoutubeProgress(); youtubePlayer?.close(); youtubePlayer = null; youtubeState.current = null;
       outlet.replaceChildren();
       for (const view of Object.values(googleAppViews)) {
-        view.operation = (view.operation || 0) + 1; view.binary?.dispose?.(); view.universal?.dispose?.();
+        view.operation = (view.operation || 0) + 1; view.closePdf?.(); view.pdfPositions?.clear(); view.binary?.dispose?.(); view.universal?.dispose?.();
         Object.assign(view, {busy:false,status:'',result:'',calendar:null,email:null,viewer:null,binary:null,viewerStatus:null,viewerReceipt:null,transportDiagnostic:null,mailbox:null,initialized:false,detail:false,sheetWindow:null,documentNumber:null,documentReference:null,emailNumber:null});
       }
       weather.generation++;weather.initialized=false;weather.busy=false;weather.report=null;weather.status='';weatherClient?.clear();
@@ -1942,6 +2005,13 @@
       const key = navigationKey(event);
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape', 'Backspace'].includes(key)) reportSessionActivity(event);
       if (handleUpdateControlsKey(event, document)) return;
+      const pdfDialog=document.activeElement?.closest?.('dialog[data-protected-pdf]');
+      if(pdfDialog){
+        const back=pdfDialog.querySelector(':scope > button'),reader=pdfDialog.querySelector('.universal-pdf-scroll');
+        if((key==='Enter'||key===' ')&&document.activeElement?.matches('button')){event.preventDefault();if(!event.repeat)document.activeElement.click();}
+        else globalThis.JarvisViewerShell.navigation({key,preventDefault:()=>event.preventDefault()},{reader:reader||back,controls:[...pdfDialog.querySelectorAll('button')].filter(button=>button!==(reader||back)),onBack:()=>back?.click()});
+        return;
+      }
       if (handleConnectAppsKey(event, { hud, outlet, document })) return;
       if (handleAppScreenKey(event, { hud, outlet, document })) return;
       if (hud.snapshot().screen === 'youtube') {
@@ -1961,7 +2031,7 @@
       hud.handleKey(event);
     };
     bindHudKeyboard(globalThis.addEventListener ? globalThis : document, handleHudKeydown);
-    globalThis.addEventListener?.('popstate', () => { if (youtubeState.current) leaveYoutubePlayer(); hud.back(); });
+    globalThis.addEventListener?.('popstate', () => { const closePdf=googleAppViews[hud.snapshot().mediaAppId]?.closePdf;if(closePdf){closePdf();return;}if(youtubeState.current)leaveYoutubePlayer();hud.back(); });
     hud.render();
     // Restore the short-lived device capability before a Media app is opened.
     // The renewal token stays in IndexedDB and is rotated by the relay; no

@@ -59,7 +59,7 @@
     }
     plain(value);
     if (new TextEncoder().encode(JSON.stringify(value)).byteLength > LIMITS.bytes) fail('CONTENT_BYTE_LIMIT');
-    record(value, ['version','type','title','items','blocks','html','resource','mime','sheet','date','timeZone','continuation','coverage','capabilities','gmailImages','blockedAttachment']);
+    record(value, ['version','type','title','items','blocks','html','resource','mime','sheet','date','timeZone','continuation','coverage','capabilities','gmailImages','blockedAttachment','pdfs']);
     if (value.version !== 1 || !TYPES.includes(value.type)) fail('CONTENT_TYPE_UNSUPPORTED');
     string(value.title, 1000);
     if (value.items !== undefined) array(value.items, LIMITS.items, item);
@@ -77,6 +77,14 @@
       });
     }
     if(value.blockedAttachment!==undefined&&(value.type!=='html'||value.blockedAttachment!==true))fail('CONTENT_IMAGE_INVALID');
+    if (value.pdfs !== undefined) {
+      if (!['html','document'].includes(value.type)) fail('CONTENT_PDF_INVALID');
+      array(value.pdfs,4,item=>{
+        record(item,['ref','title','available']);
+        if (typeof item.title!=='string'||!item.title||item.title.length>100||typeof item.available!=='boolean' ||
+            (item.available ? !/^[A-Za-z0-9_-]{43}$/.test(item.ref||'') : item.ref!==undefined)) fail('CONTENT_PDF_INVALID');
+      });
+    }
     if (value.resource !== undefined) reference(value.resource);
     if (value.mime !== undefined) string(value.mime,100);
     if (value.date !== undefined) { string(value.date,10); if (!/^\d{4}-\d{2}-\d{2}$/.test(value.date)) fail('CONTENT_DATE_INVALID'); }

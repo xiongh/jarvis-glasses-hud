@@ -8,6 +8,21 @@ test('Office archive preflight verifies actual expanded bytes, not just attacker
  await assert.rejects(verifyArchive(copy),/ARCHIVE_EXPANSION/);
  const {imageDimensions}=require('../viewers/delivery'),png=new Uint8Array(24);png.set([137,80,78,71]);const image=new DataView(png.buffer);image.setUint32(16,5000);image.setUint32(20,5000);assert.throws(()=>imageDimensions(png,'image/png'),/PIXEL_LIMIT/);
 });
+test('bounded Office archives expose only genuine embedded PDFs from the authorized Word package',async()=>{
+ const {readFileSync}=require('node:fs'),{join}=require('node:path'),{verifyArchive}=require('../viewers/delivery');
+ const {CFB}=require('../vendor/sheetjs-0.20.3/xlsx.full.min.js'),{pdfFixture}=require('./fixtures/visual-pdf-fixtures.cjs');
+ const pack=CFB.read(readFileSync(join(__dirname,'fixtures','single-paragraph.docx')),{type:'buffer'});
+ const pdf=pdfFixture({scanned:true,form:true});
+ CFB.utils.cfb_add(pack,'word/embeddings/form.pdf',pdf);
+ CFB.utils.cfb_add(pack,'word/embeddings/invalid.pdf',Buffer.from('fake PDF'));
+ CFB.utils.cfb_add(pack,'word/media/not-embedded.pdf',pdf);
+ CFB.utils.cfb_add(pack,'word/embeddings/legacy-ole.bin',pdf);
+ const bytes=Uint8Array.from(CFB.write(pack,{fileType:'zip',type:'buffer',compression:true}));
+ const result=await verifyArchive(bytes.buffer,{embeddedPdfs:true});
+ assert.deepEqual(result.pdfs.map(file=>file.title),['form.pdf']);
+ assert.deepEqual(Buffer.from(await result.pdfs[0].blob.arrayBuffer()),pdf);
+ assert.equal((await verifyArchive(bytes.buffer)).pdfs,undefined);
+});
 test('authorized binary ranges are exact, deduplicated, bounded and revoked with their owner scope',async()=>{
  const scope=new Scope({identity:'owner-a',isAuthorized:()=>true}),delivery=new Delivery(scope,{maxCache:8,maxTransferred:20});let calls=0;
  const ref='a'.repeat(43);delivery.register(ref,{mime:'application/pdf',async read(offset,length){calls++;const bytes=new TextEncoder().encode('%PDF-1.7').slice(offset,offset+length);return {bytes,mime:'application/pdf',start:offset,end:offset+bytes.length-1,total:8};}});

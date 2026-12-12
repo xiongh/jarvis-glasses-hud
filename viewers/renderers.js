@@ -7,7 +7,14 @@
       const clear=()=>{for(const dispose of resources){try{dispose();}catch{}}resources.clear();host.replaceChildren();};
       const authorized=()=>!disposed&&context.isAuthorized()&&context.scope?.valid()!==false;
       const select=ref=>{if(authorized())context.select?.(ref);};
-      const render=async()=>{if(!authorized())throw Error('SESSION_UNAVAILABLE');clear();const rendered=await draw({host,model,context:{...context,isAuthorized:authorized},doc,select,resources,node});instance.scrollElement=rendered?.scrollElement||host;if(rendered?.dispose)resources.add(()=>rendered.dispose());if(!authorized()){clear();throw Error('SESSION_UNAVAILABLE');}if(!model.coverage.complete)host.append(node(doc,'p','universal-partial',model.coverage.limitation||'More content available.'));
+      const render=async()=>{if(!authorized())throw Error('SESSION_UNAVAILABLE');clear();const rendered=await draw({host,model,context:{...context,isAuthorized:authorized},doc,select,resources,node});instance.scrollElement=rendered?.scrollElement||host;if(rendered?.dispose)resources.add(()=>rendered.dispose());if(!authorized()){clear();throw Error('SESSION_UNAVAILABLE');}
+        for (const pdf of model.pdfs||[]) {
+          if (!pdf.available || !context.openPdf) { host.append(node(doc,'p','universal-attachment',`${pdf.title} · PDF unavailable`)); continue; }
+          const button=node(doc,'button','action',`OPEN PDF · ${pdf.title}`);button.type='button';button.dataset.appFocus='true';
+          let close;resources.add(()=>close?.());
+          button.addEventListener('click',()=>{if(authorized())close=context.openPdf(pdf,button)||close;});host.append(button);
+        }
+        if(!model.coverage.complete)host.append(node(doc,'p','universal-partial',model.coverage.limitation||'More content available.'));
         if(pages){const controls=node(doc,'nav','universal-controls');controls.setAttribute('aria-label','Content pages');for(const [label,run,disabled] of [['PREVIOUS CONTENT',()=>pages.previous(),pages.index===0],['MORE CONTENT',()=>pages.next(),!model.continuation?.next]]){const button=node(doc,'button','action',label);button.type='button';button.dataset.appFocus='true';button.disabled=disabled;button.addEventListener('click',()=>{if(!authorized())return;context.scope.remember((context.key||model.type)+':'+pages.index,host);button.disabled=true;void run().then(async next=>{if(!next||!authorized())return;await instance.update(next);host.scrollTop=0;context.scope.restore((context.key||model.type)+':'+pages.index,host);host.focus({preventScroll:true});}).catch(()=>{if(authorized()){button.disabled=false;host.append(node(doc,'p','universal-viewer-status','Content page unavailable. Retry or Refresh.'));}});});controls.append(button);}host.append(controls);}
       };
       const instance={empty:!(initial.items?.length||initial.blocks?.length||initial.html||initial.resource||initial.sheet),scrollElement:host,update(value){const next=content.validate(value);if(next.type!==model.type)throw Error('CONTENT_TYPE_UNSUPPORTED');model=next;return render();},async refresh(){if(!authorized())throw Error('SESSION_UNAVAILABLE');const next=await context.refresh?.();if(next)await instance.update(next);},navigate(event){return shell.navigation(event,{reader:instance.scrollElement,controls:[...(context.controls?.()||host.parentElement?.querySelectorAll('[data-app-focus]')||[])].filter(n=>n!==host&&n!==instance.scrollElement&&(![host,instance.scrollElement].includes(doc.activeElement)||!host.contains(n))),onBack:context.onBack,onBoundary:context.onBoundary});},dispose(){if(disposed)return;context.scope?.remember(context.key||model.type,host);disposed=true;pages?.dispose();clear();unregister?.();delete host.jarvisViewer;}};
@@ -26,10 +33,20 @@
     registry.register('document',create(async args=>{
       if(args.model.resource){
         const value=await args.context.scope.request('document:'+args.model.resource,signal=>shell.authorizedBlob(args.context,args.model.resource,{signal,mimes:['application/vnd.openxmlformats-officedocument.wordprocessingml.document']}));
-        await args.context.scope.request('archive:'+args.model.resource,async signal=>delivery.verifyArchive(await value.blob.arrayBuffer(),{signal}));
+        const archive=await args.context.scope.request('archive:'+args.model.resource,async signal=>delivery.verifyArchive(await value.blob.arrayBuffer(),{signal,embeddedPdfs:Boolean(args.context.openEmbeddedPdf)}));
         if(!args.context.isAuthorized())throw Error('SESSION_UNAVAILABLE');
         const office=options.office||globalThis.JarvisOfficePreview;if(!office?.renderDocx)throw Error('DOCUMENT_PARSER_UNAVAILABLE');
-        await office.renderDocx(value.blob,args.host);return;
+        await office.renderDocx(value.blob,args.host);
+        for (const pdf of archive.pdfs||[]) {
+          if(!args.context.isAuthorized())throw Error('SESSION_UNAVAILABLE');
+          const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',await pdf.blob.arrayBuffer()));
+          const ref=btoa(String.fromCharCode(...digest)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+          const button=node(args.doc,'button','action',`OPEN PDF · ${pdf.title}`);button.type='button';button.dataset.appFocus='true';
+          let close;args.resources.add(()=>close?.());
+          button.addEventListener('click',()=>{if(args.context.isAuthorized())close=args.context.openEmbeddedPdf({title:pdf.title,ref},pdf.blob,button)||close;});
+          args.host.append(button);
+        }
+        return;
       }
       args.host.append(node(args.doc,'h2','google-viewer-title',args.model.title));blocks(args);
       for(const item of args.model.items||[])args.host.append(node(args.doc,'h3','google-viewer-heading',item.title||''),node(args.doc,'p','google-viewer-paragraph',item.text||''));
@@ -125,9 +142,11 @@
     }));
     registry.register('pdf',create(async({host,model,context,resources})=>{
       const pdf=options.pdf||globalThis.JarvisPdfPreview;if(!pdf)throw Error('PDF_RENDERER_UNAVAILABLE');let viewer;
-      if(context.rangeSource){const source=await context.rangeSource(model.resource);if(!context.isAuthorized())throw Error('SESSION_UNAVAILABLE');viewer=await pdf.renderRange(source,host,{onRendered:context.onRendered});}
-      else{const value=await context.scope.request('pdf:'+model.resource,signal=>shell.authorizedBlob(context,model.resource,{signal,mimes:['application/pdf']}));viewer=await pdf.render(value.blob,host,{onRendered:context.onRendered});}
+      const settings={onRendered:context.onRendered,initial:context.initialPdfState,onState:context.onPdfState,signal:context.pdfSignal};
+      if(context.rangeSource){const source=await context.rangeSource(model.resource);if(!context.isAuthorized())throw Error('SESSION_UNAVAILABLE');viewer=await pdf.renderRange(source,host,settings);}
+      else{const value=await context.scope.request('pdf:'+model.resource,signal=>shell.authorizedBlob(context,model.resource,{signal,mimes:['application/pdf']}));viewer=await pdf.render(value.blob,host,settings);}
       resources.add(()=>viewer.dispose());if(!context.isAuthorized()){await viewer.dispose();throw Error('SESSION_UNAVAILABLE');}
+      return {scrollElement:viewer.scrollElement};
     }));
     registry.register('spreadsheet',create(async({host,model,context,resources})=>{
       const api=options.pagination||globalThis.JarvisVisualPagination;if(!api)throw Error('GRID_RENDERER_UNAVAILABLE');

@@ -54,23 +54,28 @@
     }
     if(offset!==start+size)fail('ARCHIVE_INVALID');return {entries,expandedBytes:total};
   }
-  async function verifyArchive(buffer,{signal}={}){
+  async function verifyArchive(buffer,{signal,embeddedPdfs=false}={}){
     const report=archiveBudget(buffer),bytes=new Uint8Array(buffer),view=new DataView(buffer);let end=-1;
     for(let i=bytes.length-22;i>=Math.max(0,bytes.length-65557);i--)if(view.getUint32(i,true)===0x06054b50){end=i;break;}
-    let offset=view.getUint32(end+16,true),actualTotal=0;const deadline=Date.now()+8000;
+    let offset=view.getUint32(end+16,true),actualTotal=0;const deadline=Date.now()+8000,pdfs=[];
     for(let entry=0;entry<report.entries;entry++){
       if(signal?.aborted||Date.now()>deadline)fail('ARCHIVE_CANCELLED');
       const method=view.getUint16(offset+10,true),compressed=view.getUint32(offset+20,true),expanded=view.getUint32(offset+24,true),local=view.getUint32(offset+42,true),start=local+30+view.getUint16(local+26,true)+view.getUint16(local+28,true);
+      const nameSize=view.getUint16(offset+28,true);
+      const name=embeddedPdfs&&pdfs.length<4&&expanded<=1048576?new TextDecoder().decode(bytes.subarray(offset+46,offset+46+nameSize)):'';
+      const attachment=/^word\/embeddings\/([^/\\\u0000-\u001f]{1,90}\.pdf)$/i.exec(name)?.[1];
+      const data=attachment?new Uint8Array(expanded):null;
       let actual=0;
-      if(method===0)actual=compressed;
+      if(method===0){actual=compressed;if(data&&actual===expanded)data.set(bytes.subarray(start,start+compressed));}
       else{
         let stream;try{stream=new Blob([bytes.subarray(start,start+compressed)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));}catch{fail('ARCHIVE_DECOMPRESSION_UNAVAILABLE');}
-        const reader=stream.getReader();try{while(true){if(signal?.aborted||Date.now()>deadline)fail('ARCHIVE_CANCELLED');const next=await reader.read();if(next.done)break;actual+=next.value.byteLength;if(actual>expanded||actual>16777216||actualTotal+actual>33554432)fail('ARCHIVE_EXPANSION_LIMIT');}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+        const reader=stream.getReader();try{while(true){if(signal?.aborted||Date.now()>deadline)fail('ARCHIVE_CANCELLED');const next=await reader.read();if(next.done)break;actual+=next.value.byteLength;if(actual>expanded||actual>16777216||actualTotal+actual>33554432)fail('ARCHIVE_EXPANSION_LIMIT');if(data)data.set(next.value,actual-next.value.byteLength);}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
       }
       if(actual!==expanded||(actualTotal+=actual)>33554432)fail('ARCHIVE_EXPANSION_LIMIT');
+      if(data&&magic(data,'application/pdf'))pdfs.push({title:attachment,blob:new Blob([data],{type:'application/pdf'})});
       offset+=46+view.getUint16(offset+28,true)+view.getUint16(offset+30,true)+view.getUint16(offset+32,true);
     }
-    return {...report,verifiedExpandedBytes:actualTotal};
+    return {...report,verifiedExpandedBytes:actualTotal,...(embeddedPdfs?{pdfs}:{})};
   }
   function imageDimensions(bytes,mime){
     if(!magic(bytes,mime))fail('IMAGE_SIGNATURE_INVALID');const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let width=0,height=0;

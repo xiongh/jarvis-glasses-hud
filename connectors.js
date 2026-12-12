@@ -53,12 +53,13 @@
       })().finally(()=>{renewInFlight=null;});
       return renewInFlight;
     };
-    const binaryRead=async(number,offset,length,{signal}={})=>{
+    const binaryRead=async(number,offset,length,{signal,pdfRef}={})=>{
       if(!Number.isInteger(number)||number<1||number>10||!Number.isInteger(offset)||offset<0||!Number.isInteger(length)||length<1||length>262144)throw new Error('Document range is invalid.');
       if(signal?.aborted)throw new Error('Viewer request cancelled.');
+      if(pdfRef!==undefined&&(typeof pdfRef!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(pdfRef)))throw new Error('Document reference is invalid.');
       if(!deviceToken||expiresAt<=now()){if(!await renew())throw new Error('Glasses authorization expired.');}
       const read=async()=>{const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(abort,requestTimeoutMs);if(signal?.aborted)abort();signal?.addEventListener('abort',abort,{once:true});
-        try{const r=await fetchImpl(`${base}/v1/device/documents/content`,{method:'POST',signal:controller.signal,mode:'cors',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',headers:{Accept:'application/octet-stream, application/json','Content-Type':'application/json','X-Jarvis-HUD':'connected-apps',Authorization:`Bearer ${deviceToken}`},body:JSON.stringify({number,offset,length})});
+        try{const r=await fetchImpl(`${base}/v1/device/documents/content`,{method:'POST',signal:controller.signal,mode:'cors',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',headers:{Accept:'application/octet-stream, application/json','Content-Type':'application/json','X-Jarvis-HUD':'connected-apps',Authorization:`Bearer ${deviceToken}`},body:JSON.stringify({number,offset,length,...(pdfRef?{pdfRef}:{})})});
           if(!r.ok){const error=new Error('Document content request was denied.');error.status=r.status;throw error;}
           const mime=String(r.headers.get('Content-Type')||'').split(';')[0].toLowerCase();
           if(mime==='application/json'){const value=await r.json();return {state:typeof value?.state==='string'?value.state:'unavailable',...(value?.diagnostic?{diagnostic:{stage:String(value.diagnostic.stage||'document-content').slice(0,40),category:String(value.diagnostic.category||'unavailable').slice(0,40)}}:{})};}
