@@ -20,6 +20,32 @@ const {chromium}=require('playwright');
     });
     await page.addStyleTag({path:path.join(__dirname,'..','viewers','styles.css')});
     await page.addScriptTag({path:path.join(__dirname,'..','app.js')});
+    const mailImages=await page.evaluate(async()=>{
+      const host=document.getElementById('mount');
+      const scope=new JarvisViewerShell.Scope({identity:'gmail-image-fixture',isAuthorized:()=>true});
+      const registry=JarvisVisualRenderers.createRegistry();
+      const canvas=document.createElement('canvas');canvas.width=1200;canvas.height=600;
+      const imageData=mime=>canvas.toDataURL(mime).split(',')[1].replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      const model=JarvisVisualAdapters.legacyGoogle({email:{subject:'Pictures',html:'<p>Before</p><span data-gmail-image="mail-image-1">[Image]</span><img src="https://foreign.test/pixel"><p>After</p>',images:[
+        {key:'mail-image-1',mime:'image/png',data:imageData('image/png'),attachment:false},
+        {key:'mail-image-2',mime:'image/jpeg',data:imageData('image/jpeg'),attachment:true}
+      ],blockedAttachment:true}});
+      const shell=new JarvisViewerShell.Shell(host,{scope,registry,key:'gmail',onBack(){}});
+      await shell.show(registry,model);
+      const images=[...host.querySelectorAll('img')].map(img=>{
+        const {left,right,height}=img.getBoundingClientRect();
+        return {src:img.src,visible:img.naturalWidth===1200&&height>0&&height<=innerHeight*.36+1&&left>=0&&right<=innerWidth};
+      });
+      const content=host.textContent;
+      scope.invalidate();
+      const revoked=await Promise.all(images.map(async({src})=>{try{await fetch(src);return false;}catch{return true;}}));
+      return {images,content,revoked,remaining:host.textContent};
+    });
+    assert.equal(mailImages.images.length,2);
+    assert.ok(mailImages.images.every(img=>img.visible&&img.src.startsWith('blob:')));
+    assert.match(mailImages.content,/Before.*\[Image\].*After/s);
+    assert.deepEqual(mailImages.revoked,[true,true]);
+    assert.equal(mailImages.remaining,'');
     const reuse=await page.evaluate(async()=>{
       const a=JarvisVisualAdapters,h=jarvisGlassesHud,scope=new JarvisViewerShell.Scope({identity:'synthetic-reuse',isAuthorized:()=>true});
       const registry=JarvisVisualRenderers.createRegistry({calendar:{layout:h.calendarLayout,displayRange:h.calendarDisplayRange,hourLabel:h.calendarHourLabel,displayTime:h.calendarDisplayTime}}),host=document.getElementById('mount'),coverage={coverage:{complete:true}};

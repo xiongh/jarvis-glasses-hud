@@ -180,6 +180,18 @@
     const email = { subject: value.subject.slice(0, 180), from: value.from.slice(0, 180), to: value.to.slice(0, 360), date: value.date.slice(0, 180), body: value.body.slice(0, 6000) };
     if (Array.isArray(value.blocks)) email.blocks = value.blocks.filter((block) => block && ['heading', 'paragraph', 'list', 'table', 'image'].includes(block.kind) && typeof block.text === 'string').slice(0, 60).map((block) => ({ kind: block.kind, text: block.text.slice(0, 1000) }));
     if (typeof value.html === 'string') email.html = value.html.slice(0, 60000);
+    if (Array.isArray(value.images)) {
+      const images = [];
+      for (const image of value.images.slice(0, 2)) {
+        if (!/^mail-image-[12]$/.test(image?.key) || images.some(entry => entry.key === image.key) ||
+            !['image/png','image/jpeg'].includes(image.mime) || typeof image.data !== 'string' ||
+            image.data.length > 65536 || !/^[A-Za-z0-9_-]+={0,2}$/.test(image.data) ||
+            typeof image.attachment !== 'boolean') continue;
+        images.push({key:image.key,mime:image.mime,data:image.data,attachment:image.attachment});
+      }
+      if (images.length) email.images = images;
+    }
+    if (value.blockedAttachment === true) email.blockedAttachment = true;
     if(value.pagination && Number.isInteger(value.pagination.startBlock) && Number.isInteger(value.pagination.totalBlocks) && value.pagination.totalBlocks<=1000 && value.pagination.startBlock>=0 && value.pagination.startBlock<value.pagination.totalBlocks && (value.pagination.nextBlock===null || Number.isInteger(value.pagination.nextBlock)&&value.pagination.nextBlock>value.pagination.startBlock&&value.pagination.nextBlock<value.pagination.totalBlocks)) email.pagination={...value.pagination};
     return email;
   }
@@ -860,7 +872,7 @@
       onDiagnostic({ stage, state: 'success', status: response.status }); return body;
     };
     return Object.freeze({
-      async authorize() { const handoff = await request(authWorker, '/v1/connected-apps/handoff', { method: 'POST', body: {}, handoff: true, stage: 'handoff-issuance' }); if (!/^[A-Za-z0-9_-]{43}$/.test(handoff.handoff || '')) { const error = new Error('Owner authorization failed.'); error.category = 'invalid-handoff-response'; onDiagnostic({ stage: 'handoff-issuance', state: 'failed', category: error.category }); throw error; } return request(appsWorker, '/v1/owner/session/handoff', { method: 'POST', body: { handoff: handoff.handoff }, handoff: true, stage: 'handoff-redemption' }); },
+      async authorize({signal} = {}) { const handoff = await request(authWorker, '/v1/connected-apps/handoff', { method: 'POST', body: {}, handoff: true, signal, stage: 'handoff-issuance' }); if (!/^[A-Za-z0-9_-]{43}$/.test(handoff.handoff || '')) { const error = new Error('Owner authorization failed.'); error.category = 'invalid-handoff-response'; onDiagnostic({ stage: 'handoff-issuance', state: 'failed', category: error.category }); throw error; } return request(appsWorker, '/v1/owner/session/handoff', { method: 'POST', body: { handoff: handoff.handoff }, handoff: true, signal, stage: 'handoff-redemption' }); },
       status: () => request(appsWorker, '/v1/owner/google/grant', { stage: 'google-grant-status' }),
       restoreDeviceCapability: () => request(appsWorker, '/v1/device/google/restore', { method: 'POST', body: {}, csrf: true, stage: 'device-capability-restore' }),
       readCommand: async (message, { signal } = {}) => {
@@ -1008,6 +1020,15 @@
     let googlePairTimer = null;
     let googlePairCheckBusy = false;
     let deviceAppsReady = false;
+    const managedGmail = authConfig.applicationManagement === true && deviceApps;
+    async function readAuthorizedGmail(message, signal) {
+      if (!deviceAppsReady) {
+        await deviceApps.authorize({signal});
+        if (!signal?.aborted) deviceAppsReady = true;
+      }
+      if (signal?.aborted) throw new Error('SESSION_UNAVAILABLE');
+      return deviceApps.readCommand(message, {signal});
+    }
     const GOOGLE_APP_SCREENS = Object.freeze({
       gmail: { grant: 'gmail', title: 'GMAIL', collection: 'INBOX', initial: 'SHOW MY LATEST 10 EMAILS', itemLabel: 'EMAIL', select: (n) => `READ EMAIL ${n}` },
       calendar: { grant: 'google-calendar', title: 'CALENDAR', collection: 'TODAY', initial: "WHAT'S ON MY CALENDAR TODAY?", itemLabel: 'EVENT', select: (n) => `SHOW CALENDAR EVENT ${n}` },
@@ -1196,6 +1217,7 @@
         // seals selection context server-side; it cannot manage OAuth, pair
         // devices, or expose a provider resource identifier.
         const performRead = async (signal) => {
+          if (appId === 'gmail' && managedGmail) return readAuthorizedGmail(message, signal);
           if (!googleConnectors?.paired()) await googleAppsActions.restore();
           const documentPreview = detail ? await documentPreviewResult(appId, message, signal) : null;
           if (documentPreview) return documentPreview;
@@ -1594,7 +1616,7 @@
             } else if (view.detail && state.mediaAppId === 'gmail' && view.email) {
               const email = make('article', 'google-email-reader', ''); email.setAttribute('aria-label', 'Read-only email message'); email.tabIndex = 0; email.dataset.appFocus = 'true';
               outlet.append(email);
-              if(visualRegistry){const model=globalThis.JarvisVisualAdapters.legacyGoogle({email:view.email});queueMicrotask(()=>{void mountVisual(email,model,view,{loadPage:async(cursor,{signal})=>{const hit=/^email-block-(\d{10})$/.exec(cursor);if(!hit)throw Error('CONTENT_REFERENCE_INVALID');const command='READ EMAIL '+(view.emailNumber||1)+' CONTENT PAGE '+(Math.floor(Number(hit[1])/50)+1);const result=googleConnectors?.paired()?await googleConnectors.runCommand(command,{structured:true,signal}):await deviceApps.readCommand(command,{signal});const email=safeGoogleEmail(result.email);if(!email)throw Error('CONTENT_DID_NOT_RENDER');return globalThis.JarvisVisualAdapters.legacyGoogle({email});}}).then(()=>{recordVisibleViewer(email);email.focus?.();email.scrollIntoView?.({block:'nearest'});}).catch(()=>{if(email.isConnected){view.status='GMAIL · CONTENT DID NOT RENDER';status.textContent=view.status;}});});}
+              if(visualRegistry){const model=globalThis.JarvisVisualAdapters.legacyGoogle({email:view.email});queueMicrotask(()=>{void mountVisual(email,model,view,{loadPage:async(cursor,{signal})=>{const hit=/^email-block-(\d{10})$/.exec(cursor);if(!hit)throw Error('CONTENT_REFERENCE_INVALID');const command='READ EMAIL '+(view.emailNumber||1)+' CONTENT PAGE '+(Math.floor(Number(hit[1])/50)+1);const result=managedGmail?await readAuthorizedGmail(command,signal):googleConnectors?.paired()?await googleConnectors.runCommand(command,{structured:true,signal}):await deviceApps.readCommand(command,{signal});const email=safeGoogleEmail(result.email);if(!email)throw Error('CONTENT_DID_NOT_RENDER');return globalThis.JarvisVisualAdapters.legacyGoogle({email});}}).then(()=>{recordVisibleViewer(email);email.focus?.();email.scrollIntoView?.({block:'nearest'});}).catch(()=>{if(email.isConnected){view.status='GMAIL · CONTENT DID NOT RENDER';status.textContent=view.status;}});});}
               else {email.append(make('h2','google-email-subject',view.email.subject||'(no subject)'),make('p','google-email-body',view.email.body));recordVisibleViewer(email);}
             } else if (view.detail) {
               const missing = make('p', 'google-render-error', view.result || 'NO RENDERABLE CONTENT WAS RECEIVED. RETRY OR CHECK STAGING DIAGNOSTICS.'); missing.setAttribute('role', 'alert'); outlet.append(missing);

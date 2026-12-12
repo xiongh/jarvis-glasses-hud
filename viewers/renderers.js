@@ -34,16 +34,40 @@
       args.host.append(node(args.doc,'h2','google-viewer-title',args.model.title));blocks(args);
       for(const item of args.model.items||[])args.host.append(node(args.doc,'h3','google-viewer-heading',item.title||''),node(args.doc,'p','google-viewer-paragraph',item.text||''));
     }));
-    registry.register('html',create(args=>{
-      const {host,model,doc}=args,person=model.items?.[0]||{};
+    registry.register('html',create(async args=>{
+      const {host,model,doc,resources,context}=args,person=model.items?.[0]||{};
       host.append(node(doc,'h2','google-email-subject',model.title));const header=node(doc,'section','google-email-header'),sender=node(doc,'div','google-email-sender');
       const avatar=node(doc,'span','google-email-avatar',(person.sender||'?').charAt(0).toUpperCase());avatar.setAttribute('aria-hidden','true');sender.append(node(doc,'strong','google-email-from',person.sender||''));
       if(person.recipients?.length)sender.append(node(doc,'span','google-email-to','to '+person.recipients.join(', ')));header.append(avatar,sender,node(doc,'time','google-email-date',person.timestamp||''));host.append(header);
-      if(model.html){const body=node(doc,'section','google-email-html');body.append(shell.sanitizeHtml(doc,model.html));host.append(body);}
+      const markers=new Set((model.gmailImages||[]).filter(image=>!image.attachment).map(image=>image.key));
+      if(model.html){const body=node(doc,'section','google-email-html');body.append(shell.sanitizeHtml(doc,model.html,markers));host.append(body);}
       else for(const block of model.blocks||[]){
         if(block.kind==='table'){const table=node(doc,'section','google-email-table');for(const row of block.rows||String(block.text||'').split(/\n|\\n/).map(line=>line.split('|')))table.append(node(doc,'p','google-email-table-row',row.map(cell=>cell.trim()).join(' | ')));host.append(table);}
         else host.append(node(doc,block.kind==='heading'?'h3':'p','google-email-'+block.kind,block.kind==='image'?'[Image]':block.kind==='list'?'• '+block.text:block.text||''));
       }
+      for(const input of model.gmailImages||[]){
+        if(!context.isAuthorized())break;
+        const place=input.attachment?node(doc,'p','google-email-image','[Image attachment]'):
+          [...host.querySelectorAll('[data-gmail-image]')].find(el=>el.dataset.gmailImage===input.key);
+        if(!place)continue;
+        if(input.attachment)host.append(place);
+        let release;
+        try{
+          const bytes=Uint8Array.from(atob(input.data.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+          if(bytes.length>49152)continue;
+          delivery.imageDimensions(bytes,input.mime);
+          const image=doc.createElement('img'),url=URL.createObjectURL(new Blob([bytes],{type:input.mime}));
+          release=()=>{image.removeAttribute('src');image.remove();URL.revokeObjectURL(url);};
+          resources.add(release);
+          image.alt=input.attachment?'Email image attachment':'Inline email image';
+          Object.assign(image.style,{display:'block',maxWidth:'100%',maxHeight:'36vh',width:'auto',height:'auto',objectFit:'contain'});
+          image.src=url;
+          await image.decode();
+          if(context.isAuthorized()&&image.naturalWidth*image.naturalHeight<=4000000)place.replaceChildren(image);
+          else release();
+        }catch{release?.();}
+      }
+      if(model.blockedAttachment)host.append(node(doc,'p','google-email-image','[Image attachment unavailable]'));
     }));
     registry.register('contacts',create(({host,model,doc,select})=>{
       host.append(node(doc,'h2','google-viewer-title',model.title));

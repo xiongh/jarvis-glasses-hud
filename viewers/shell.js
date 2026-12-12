@@ -82,13 +82,15 @@
   }
   const safeTags=new Set(['DIV','SPAN','P','BR','H1','H2','H3','H4','H5','H6','STRONG','B','EM','I','U','UL','OL','LI','TABLE','THEAD','TBODY','TR','TD','TH','A','BLOCKQUOTE']);
   const dropTags=new Set(['SCRIPT','STYLE','FORM','INPUT','BUTTON','IFRAME','OBJECT','EMBED','SVG','MATH','LINK','META','BASE','TEMPLATE','NOSCRIPT','VIDEO','AUDIO']);
-  function sanitizeHtml(document,html){
+  function sanitizeHtml(document,html,gmailMarkers){
     const source=document.createElement('template');source.innerHTML=String(html);const output=document.createDocumentFragment();let count=0;
     function copy(parent,target,depth){if(depth>20)return;for(const child of parent.childNodes){if(++count>12000)throw error('HTML_COMPLEXITY_LIMIT');if(child.nodeType===3){target.append(document.createTextNode(child.textContent));continue;}if(child.nodeType!==1)continue;
       const tag=child.tagName;if(dropTags.has(tag)||child.namespaceURI!=='http://www.w3.org/1999/xhtml')continue;
       if(tag==='IMG'){target.append(node(document,'span','jarvis-email-image','[Image]'));continue;}
       if(!safeTags.has(tag)){copy(child,target,depth+1);continue;}
       const clean=document.createElement(tag.toLowerCase());
+      const marker=tag==='SPAN'&&child.getAttribute('data-gmail-image');
+      if(gmailMarkers?.has(marker))clean.dataset.gmailImage=marker;
       if(tag==='A')clean.setAttribute('role','text');
       // Parse CSS through CSSOM, then copy only non-resource values. Escaped
       // url(), variables, imports and arbitrary CSS syntax cannot survive.

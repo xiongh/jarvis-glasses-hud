@@ -59,12 +59,24 @@
     }
     plain(value);
     if (new TextEncoder().encode(JSON.stringify(value)).byteLength > LIMITS.bytes) fail('CONTENT_BYTE_LIMIT');
-    record(value, ['version','type','title','items','blocks','html','resource','mime','sheet','date','timeZone','continuation','coverage','capabilities']);
+    record(value, ['version','type','title','items','blocks','html','resource','mime','sheet','date','timeZone','continuation','coverage','capabilities','gmailImages','blockedAttachment']);
     if (value.version !== 1 || !TYPES.includes(value.type)) fail('CONTENT_TYPE_UNSUPPORTED');
     string(value.title, 1000);
     if (value.items !== undefined) array(value.items, LIMITS.items, item);
     if (value.blocks !== undefined) array(value.blocks, LIMITS.blocks, block);
     if (value.html !== undefined) { if (value.type !== 'html') fail('CONTENT_HTML_INVALID'); string(value.html,LIMITS.text); }
+    if (value.gmailImages !== undefined) {
+      if (value.type !== 'html') fail('CONTENT_HTML_INVALID');
+      const keys=new Set();
+      array(value.gmailImages,2,image=>{
+        record(image,['key','mime','data','attachment']);
+        if(!/^mail-image-[12]$/.test(image.key)||keys.has(image.key)||!['image/png','image/jpeg'].includes(image.mime)||
+           typeof image.data!=='string'||image.data.length>65536||! /^[A-Za-z0-9_-]+={0,2}$/.test(image.data)||
+           typeof image.attachment!=='boolean')fail('CONTENT_IMAGE_INVALID');
+        keys.add(image.key);
+      });
+    }
+    if(value.blockedAttachment!==undefined&&(value.type!=='html'||value.blockedAttachment!==true))fail('CONTENT_IMAGE_INVALID');
     if (value.resource !== undefined) reference(value.resource);
     if (value.mime !== undefined) string(value.mime,100);
     if (value.date !== undefined) { string(value.date,10); if (!/^\d{4}-\d{2}-\d{2}$/.test(value.date)) fail('CONTENT_DATE_INVALID'); }
