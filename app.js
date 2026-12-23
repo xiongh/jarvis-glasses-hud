@@ -423,7 +423,7 @@
 
   const MENU = [
     { id: 'ai', title: 'AI', detail: 'Pair a separately hosted, least-privilege AI gateway to chat. No desktop JARVIS endpoint is exposed.', available: true },
-    { id: 'vision', title: 'VISION', detail: 'Camera and sensor capture are not part of this Web App. A separately approved Device Access Toolkit integration is required.', available: false },
+    { id: 'vision', title: 'VISION', detail: 'Owner camera check. Access requires a current grant.', available: globalThis.JARVIS_AUTH_CONFIG?.enabled === true && globalThis.location?.origin === globalThis.JARVIS_AUTH_CONFIG.hudOrigin },
     { id: 'media', title: 'MEDIA', detail: 'Open JARVIS apps. Account connections and permissions are managed only from the JARVIS phone app.', available: true },
     { id: 'settings', title: 'SETTINGS', detail: 'Connection mode is standalone. This build contains no JARVIS server address, credentials, or development controls.', available: false },
   ];
@@ -659,6 +659,9 @@
       if (state.screen === 'welcome') state = { ...state, screen: 'menu', selected: 0 };
       else if (state.screen === 'menu') {
         const item = MENU[state.selected];
+        if(item?.id==='vision'&&item.available&&globalThis.document?.body?.dataset.jarvisSession==='authenticated'){
+          location.hash='camera-check';location.reload();return snapshot()
+        }
         state = { ...state, screen: item?.id === 'ai' ? 'chat' : item?.id === 'media' ? 'media-apps' : 'detail', launch: '' };
       } else if (state.screen === 'media-apps') {
         const app = mediaApps[state.mediaSelected];
@@ -2044,8 +2047,9 @@
   function shouldWaitForSession(authConfig, sessionState) { return authConfig?.enabled === true && sessionState !== 'unlocked'; }
   // Kept only in memory for the life of this document. This listener exists
   // before the separate unlock event can cause HUD boot.
-  globalThis.JARVIS_STAGING_CHAT_AUTHORIZATION = createStagingChatAuthorization();
+  if(!globalThis.m23CameraCheck)globalThis.JARVIS_STAGING_CHAT_AUTHORIZATION = createStagingChatAuthorization();
   if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded', () => {
+    if(window.m23CameraCheck===true)return;
     registerHudUpdates(globalThis.navigator, globalThis, document);
     if (shouldWaitForSession(globalThis.JARVIS_AUTH_CONFIG, document.body?.dataset?.jarvisSession)) {
       document.addEventListener('jarvis-session-unlocked', () => boot(document), { once: true });

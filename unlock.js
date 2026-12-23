@@ -1,3 +1,4 @@
+if(typeof window!=='undefined'&&typeof location!=='undefined')Object.defineProperty(window,'m23CameraCheck',{value:location.hash==='#camera-check'});
 (function exposeGlassesUnlock(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -89,11 +90,600 @@
     if (!lock || !app) return null;
     const title = documentObject.getElementById('lock-title'); const status = documentObject.getElementById('lock-status'); const code = documentObject.getElementById('lock-code'); const retry = documentObject.getElementById('lock-retry'); const faceId = documentObject.getElementById('lock-face-id'); const phoneUnlock = documentObject.getElementById('lock-phone-unlock'); const manualLock = documentObject.getElementById('hud-lock'); const diagnostics = documentObject.getElementById('hud-auth-diagnostics');
     const worker = trustedWorker(windowObject.JARVIS_AUTH_CONFIG, windowObject.location);
-    const POLL_INTERVAL_MS = 6_000; const POLL_BACKOFF_MIN_MS = 10_000; const POLL_BACKOFF_MAX_MS = 30_000; const SESSION_WATCH_INTERVAL_MS = 3_000;
+    const POLL_INTERVAL_MS = 6_000; const POLL_BACKOFF_MIN_MS = 10_000; const POLL_BACKOFF_MAX_MS = 30_000; const SESSION_WATCH_INTERVAL_MS = windowObject.m23CameraCheck===true ? 5_500 : 3_000;
     let timer = null; let expiryTimer = null; let sessionTimer = null; let sessionGeneration = 0; let expiry = 0; let generation = 0; let busy = false; let unlocked = false; let pollInFlight = false; let pollDelay = POLL_INTERVAL_MS; let restoreInFlight = null;
     // A refresh may briefly dispatch visibilitychange while the browser is
     // restoring its page.  That must not classify a still-valid cookie as
     // locked before the server-side restore request has answered.
+    const JarvisVisionCapture=(()=>{  'use strict';
+  const release=stream=>stream?.getTracks().forEach(track=>track.stop());
+
+  // The first 64 bytes are the existing probe. A small luminance plane
+  // disambiguates local edits. Never infer text or persist this plane.
+  const W=160,H=120,N=W*H;
+  function similarDetail(a,b){
+    // Repeated identical frames need no motion or contrast evaluation.
+    let same=0;
+    while(same<a.length&&a[same]===b[same])same++;
+    if(same===a.length)return true;
+    let delta=0;
+    for(let i=64;i<N+64;i++)delta+=a[i]-b[i];
+    const bias=Math.round(delta/N);
+    if(Math.abs(bias)>25)return false;
+    let strong=0,coarse=0,cluster=false,energy=0,tiles=0;
+    for(let i=0;i<64;i++)if(Math.abs(a[i]-b[i]-bias)>20)coarse++;
+    for(let y=0,i=64;y<H;y++){
+      for(let x=0;x<W;x++,i++){
+        const d=a[i]-b[i]-bias;
+        energy+=d*d;
+        if(Math.abs(d)>24){strong++;tiles|=1<<((y>>5)*4+(x>>6));}
+        if(!cluster&&x&&y&&Math.abs(d)+Math.abs(a[i-1]-b[i-1]-bias)+
+          Math.abs(a[i-W]-b[i-W]-bias)+Math.abs(a[i-W-1]-b[i-W-1]-bias)>=64)cluster=true;
+      }
+    }
+    if(!cluster&&coarse<3)return true;
+    // Require broad supporting evidence before treating a whole-frame
+    // translation as jitter. Do not align a single moving object away.
+    let support=0;
+    for(;tiles;tiles&=tiles-1)support++;
+    if(strong<180||support<6)return false;
+    const limit=energy*0.23;
+    for(const offset of [1,-1,W,-W,W+1,W-1,-W+1,-W-1]){
+      let residual=0;
+      for(let y=1;y<H-1&&residual<limit;y++){
+        const end=64+(y+1)*W-1;
+        for(let i=end-W+2;i<end;i++){
+          const diff=a[i]-b[i+offset]-bias;
+          residual+=diff*diff;
+          if(Math.abs(diff)>90)residual=limit;
+          if(residual>=limit)break;
+        }
+      }
+      if(residual<limit)return true;
+    }
+    return false;
+  }
+
+  // The Connect assistance contract confirms stability on two matching
+  // observations. Retain just that frame, then suppress further duplicates.
+  function frameGate(own=false){
+    let candidate=null,last=null,pending=null;
+    const stable=own?new Uint8Array(64+N):null, next=own?new Uint8Array(64+N):null;
+    const retain=(key,dest)=>{if(!dest)return key;dest.set(key);return dest;};
+    const similar=(a,b)=>{
+      if(!a||!b||a.length!==b.length)return false;
+      if(a.length===64+N)return similarDetail(a,b);
+      let changed=0;
+      for(let i=0;i<a.length;i++)if(Math.abs(a[i]-b[i])>20)changed++;
+      return changed<3;
+    };
+    return {
+      observe(key){
+        if(similar(last,key)){candidate=null;pending=null;return 'unchanged';}
+        if(!similar(candidate,key)){candidate=retain(key,next);pending=null;return 'unstable';}
+        return pending?'confirm':'send';
+      },
+      buffered:()=>pending,
+      sent(frame,key){
+        if(pending){last=retain(key,stable);candidate=null;pending=null;}
+        else pending=frame;
+      },
+      discard(key){last=retain(key,stable);candidate=null;pending=null;},
+      reset(){candidate=null;last=null;pending=null;stable?.fill(0);next?.fill(0);}
+    };
+  }
+
+  // Intent only selects local observation cadence. It grants no capability.
+  function reply(payload){
+    if(typeof payload!=='string'||payload.length>320)throw Error('invalid result');
+    const tag=/^(stop|more|auto)\|/.exec(payload);
+    const text=tag?payload.slice(tag[0].length):payload;
+    if(text.length>300||!text.trim())throw Error('invalid result');
+    return {text,directive:tag?.[1]}
+  }
+  function strategy(goal='',prior=null){
+    const q=String(goal).toLowerCase().slice(0,160);
+    if(prior&&/^(?:again|continue|what next|and now|what about it)\b/.test(q))return prior;
+    const track=/\b(?:track|follow|keep following)\b/.test(q)&&
+      !/\b(?:instructions?|steps?|directions?|progress|changes?|procedure|text|recipe|time|how many)\b/.test(q)&&
+      !/\b(?:don't|do not|stop|no need to)\b/.test(q);
+    const compare=/\b(?:compare|difference|changed since|what changed|before and after|did anything move|which (?:item|object) (?:did i move|moved)|what moved|is it still there|where did i last see)\b/.test(q);
+    const watch=/\b(?:watch|monitor|alert|notify|tell me when|progress|as i|guide me|keep checking|walk me through|step by step|follow (?:the |these )?(?:steps|instructions))\b/.test(q);
+    const search=/\b(?:find|locate|search|look for|where (?:is|are)|explore|look around)\b/.test(q);
+    const text=/\b(?:read|print|written|documents?|page|total|receipts?|menus?|prices?|cost|labels?|numbers?|quantity|code|lettering|text|sign|serial)\b/.test(q);
+    const mode=track?'tracking':search&&!watch?'search':watch||compare?'monitoring':'focus';
+    const guided=/\b(?:help me|guide me|show me how|next step|step by step|what next|how (?:to|does)|explain|did i|walk me through)\b/.test(q);
+    const comparison=compare||/\b(?:cheaper|costs less|more expensive|versus|which costs|last see)\b/.test(q);
+    const reading=text||/\b(?:how much|what does .+ cost|printed|words|letter|barcode|identifier)\b/.test(q);
+    const intent=track?'tracking':search?'search':comparison?'comparison':guided?'guided':watch?'monitoring':reading?'reading':'focus';
+    return Object.freeze({mode,intent,text:reading,compare,windowMs:300});
+  }
+  function quality(a,text){
+    let sum=0,lo=255,hi=0,n=0,edge=0,hard=0,detail=0,border=0,bright=0,dark=0;
+    for(let y=1;y<H-1;y++)for(let x=1,i=65+y*W;x<W-1;x++,i++){
+      const v=a[i],d=Math.max(Math.abs(v-a[i-1]),Math.abs(v-a[i-W]));
+      sum+=v;n++;lo=Math.min(lo,v);hi=Math.max(hi,v);
+      if(v>=252)bright++;
+      if(v<=5)dark++;
+      if(d>12){
+        edge++;hard+=d>48;
+        if(x<3||x>=W-3||y<3||y>=H-3)border++;
+        detail+=Math.abs(4*v-a[i-1]-a[i+1]-a[i-W]-a[i+W])
+      }
+    }
+    const sharp=detail/Math.max(1,edge),contrast=hi-lo,clipped=bright/n;
+    const reason=sum/n<37||dark>n*.92?'light':
+      clipped>.98&&(hard<42||contrast<90)||clipped>.38&&clipped<.86&&contrast<90?'glare':
+      contrast<42||edge<40?'visibility':
+      text&&border>edge*.14?'page':
+      text&&hard<42?'detail':
+      sharp<(text?41:27)?'blur':null;
+    return {reason,sharp,contrast,clipped,edge,hard,score:sharp+40*hard/Math.max(1,edge)+contrast/10}
+  }
+  // One compressed candidate, cleared on any discontinuity. Never store a history of pictures.
+  function focusWindow(plan,notify=()=>{},windowMs=plan.windowMs){
+    if(!Number.isInteger(windowMs)||windowMs<300||windowMs>700)throw Error('focus window');
+    let threshold=windowMs,best=null,since=null,prev=null,bad=null,lastPrompt=-Infinity,state='',count=0;
+    const messages={light:'I need a little more light.',glare:'Could you angle it slightly?',
+      detail:'Could you move a little closer?',page:'Could you show me the entire page?',
+      visibility:'Could you show me the subject clearly?',motion:'Hold still for a moment.',blur:'Hold still for a moment.'};
+    const show=(s,hint='')=>{if(state!==s||hint)notify(s,hint);state=s};
+    const drop=()=>{best=null;since=null;count=0};
+    return {drop,reset(){drop();prev=bad=null;lastPrompt=-Infinity;state=''},
+      consider(key,decision,now){
+        const gap=prev!==null&&(now-prev>350||now<prev);prev=now;
+        if(decision==='unchanged'){drop();bad=null;show('observing');return false}
+        if(gap||decision==='unstable')drop();
+        const q=quality(key,plan.text);
+        if(q.reason||decision==='unstable'){
+          bad??=now;
+          const prompt=now-bad>=1600&&now-lastPrompt>=8000;
+          if(prompt)lastPrompt=now;
+          show(now-bad>=3500?'unable':now===bad?'observing':'waiting',prompt?messages[q.reason||'motion']:'');
+          if(q.reason){drop();return false}
+        }else show('waiting');
+        if(since===null)threshold=windowMs;
+        if(plan.adaptive&&plan.text&&q.sharp<85)threshold=Math.max(threshold,500);
+        since??=now;count++;
+        return !best||q.score>best.score?{score:q.score,at:now}:false
+      },
+      save(item,frame){if(item&&frame)best={...item,frame}},
+      take(now){
+        if(!best||since===null||count<3||prev-since<threshold||now-prev>350)return null;
+        if(now-best.at>900){drop();return null}
+        const item=best;drop();bad=null;show('captured');return item
+      }};
+  }
+
+  // Callback-driven observation. Each callback can examine one luma plane. Neither
+  // recognition nor a slow readback can populate a queue of camera frames.
+  const workingBytes=640*640*4+N*4*4+(64+N)*5+8*8*8+2*65536+4096;
+  function streamClock(video,track,read,{signal,current,onError,clock=()=>performance.now(),pressure=()=>false}){
+    const native=typeof video.requestVideoFrameCallback==='function'&&typeof video.cancelVideoFrameCallback==='function';
+    const settings=track.getSettings?.()||{};
+    const rate=Number.isFinite(settings.frameRate)&&settings.frameRate>0?settings.frameRate:null;
+    const arm=fn=>native?video.requestVideoFrameCallback(fn):requestAnimationFrame(fn);
+    const disarm=id=>native?video.cancelVideoFrameCallback(id):cancelAnimationFrame(id);
+    let ticket,started=clock(),busy=false,last=-Infinity,stamp,seq,stride=1,cheap=0,closed=false;
+    const stats={native,rate,received:0,processed:0,duplicates:0,skipped:0,overrun:0,missed:0,regressed:0,peakPending:0,
+      sumMs:0,maxMs:0,ageCount:0,ageSum:0,maxAge:0,stale:0};
+    const summary=()=>{
+      const ms=Math.max(1,clock()-started);
+      return {...stats,ms,stride,deliveredHz:1000*stats.received/ms,processedHz:1000*stats.processed/ms,
+        dropped:video.getVideoPlaybackQuality?.().droppedVideoFrames??null,total:video.getVideoPlaybackQuality?.().totalVideoFrames??null}
+    };
+    const stop=()=>{if(closed)return;closed=true;signal.removeEventListener('abort',stop);try{disarm(ticket)}catch{/* closed callback cannot re-arm */}};
+    const fail=()=>{if(!closed){stop();onError()}};
+    async function tick(_,m){
+      if(closed)return;
+      try{
+        if(signal.aborted||!current())return fail();
+        ticket=arm(tick);
+        const t=clock(),presented=m?.presentedFrames;
+        const playback=native?null:video.getVideoPlaybackQuality?.();
+        const pts=m?.mediaTime??(playback?playback.totalVideoFrames-playback.droppedVideoFrames:video.currentTime);
+        if(!Number.isFinite(pts))return fail();
+        if(Number.isFinite(presented)){
+          if(seq!==undefined&&presented>seq+1)stats.missed+=presented-seq-1;
+          seq=presented
+        }
+        if(stamp===pts||(!native&&playback&&pts===0)){stats.duplicates++;return}
+        if(pts<stamp){stats.regressed++;return fail()}
+        stamp=pts;stats.received++;
+        const born=m?.captureTime??m?.presentationTime;
+        if(Number.isFinite(born)){
+          const age=Math.max(0,t-born);stats.ageCount++;stats.ageSum+=age;stats.maxAge=Math.max(stats.maxAge,age);
+          if(age>350){stats.stale++;return}
+        }
+        if(busy){stats.overrun++;return}
+        const period=Math.max(1000/Math.min(native?60:rate||30,60),16);
+        if(t-last<period*(pressure()?Math.max(stride,3):stride)*.72){stats.skipped++;return}
+        busy=true;last=t;stats.peakPending=1;stats.processed++;
+        try{await read(t)}finally{
+          busy=false;const cost=clock()-t;stats.sumMs+=cost;stats.maxMs=Math.max(cost,stats.maxMs);
+          if(cost>period*.55){stride=Math.min(4,stride+1);cheap=0}
+          else if(++cheap>=24){stride=Math.max(1,stride-1);cheap=0}
+        }
+      }catch{fail()}
+    }
+    if(signal.aborted||!current())throw Error('VISION_CAPTURE_CANCELLED');
+    signal.addEventListener('abort',stop,{once:true});ticket=arm(tick);
+    return {stop,summary}
+  }
+
+  function difference(prev,key){
+    if(!prev)return 'initial';
+    if(similarDetail(prev,key))return 'stable';
+    let tiles=0,bright=0,dark=0;
+    for(let y=0;y<H;y+=15)for(let x=0;x<W;x+=20){
+      let hits=0;
+      for(let j=0;j<15;j+=2)for(let i=64+(y+j)*W+x,k=i+20;i<k;i+=2){
+        const d=key[i]-prev[i];if(Math.abs(d)>26){hits++;if(d>0)bright++;else dark++}
+      }
+      if(hits>5)tiles++
+    }
+    if(tiles>=30)return tiles>=58&&Math.max(bright,dark)>9*Math.min(bright,dark)?'illumination':'global';
+    return tiles>=5?'regional':'detail'
+  }
+  function visualContext(){
+    // Two seconds of categorical changes, two planes and no unbounded history.
+    const history=new Uint8Array(128),times=new Float64Array(128);
+    const prev=new Uint8Array(N+64),ref=new Uint8Array(N+64);
+    let cursor=0,last=-Infinity,selected=false,lost=false,epoch=0;
+    const labels=['initial','stable','detail','regional','illumination','global'];
+    const clear=()=>{history.fill(0);times.fill(0);prev.fill(0);ref.fill(0);cursor=0;last=-Infinity;selected=lost=false;epoch++};
+    return {clear,observe(key,now){
+      const gap=now-last>350||now<last;
+      const type=difference(gap?null:prev,key);
+      if(selected&&!lost&&(gap||!similarDetail(ref,key)))lost=true;
+      if(gap){history.fill(0);times.fill(0)}
+      for(let i=0;i<128;i++)if(times[i]<now-2000){history[i]=0;times[i]=0}
+      times[cursor]=now;history[cursor]=1+labels.indexOf(type);cursor=(cursor+1)%128;
+      prev.set(key);last=now;
+      return type
+    },mark(){ref.set(prev);selected=true;lost=false;return ++epoch},
+    relevant(id,now){return id===epoch&&selected&&!lost&&now>=last&&now-last<=350},
+    release(){ref.fill(0);selected=false;epoch++},
+    recent(type){return history.filter(i=>i===1+labels.indexOf(type)).length}
+    }
+  }
+
+  // One focused snapshot and optional short, feature-only change check. The callback receives status only.
+  function observeLocal({capture,objective,signal,current,budget,refresh,notify,finish,pressure}){
+    const plan={...strategy(objective),adaptive:true};
+    const compare=plan.compare||plan.intent==='monitoring';
+    let ended=false,count=0,loop,timer,change=null;
+    const valid=()=>!ended&&!signal.aborted&&current()===true&&capture.active();
+    const close=()=>{ended=true;clearTimeout(timer);loop?.stop();capture.resetFilter();signal.removeEventListener('abort',close)};
+    const done=(note,ok=false)=>{if(ended)return;const report=!signal.aborted&&current()===true;close();if(report)finish(note,ok)};
+    const fail=()=>done('Observation unavailable. Camera off.');
+    if(!valid())return fail();
+    signal.addEventListener('abort',close,{once:true});
+    timer=setTimeout(()=>done('No clear view captured. Camera off.'),5500);
+    loop=capture.stream(async()=>{
+      if(!valid())return fail();
+      if(budget.privateRemaining()<3)return fail();
+      if(count){
+        await capture.sample({filter:true,plan,watch:true,maySend:false});
+        if(!valid())return fail();
+        const kind=capture.classification();
+        if(kind==='initial')return fail();
+        if(['global','regional','illumination'].includes(kind))change=kind;
+        if(!change||kind!=='stable')return;
+        clearTimeout(timer);capture.resetFilter();
+        timer=setTimeout(fail,3000);
+        if(await refresh()!==true||!valid())return fail();
+        return done(change==='illumination'?'The lighting appears to have changed.':'The view changed. I cannot tell whether the camera or the scene moved.',true)
+      }
+      if(!budget.canSampleVision())return;
+      const item=await capture.sample({filter:true,plan,notify:(state,hint)=>{if(valid()&&state!=='captured')notify(state,hint)}});
+      if(!item||!valid())return;
+      item.discard();
+      if(compare){
+        if(!budget.chargePrivateSample())return fail();
+        count++;clearTimeout(timer);
+        timer=setTimeout(()=>done('No clear change established. Camera off.'),1800);
+        notify('captured','Clear view. Checking for change.');return
+      }
+      if(!budget.chargePrivateSample())return fail();
+      const start=performance.now();
+      if(await refresh()!==true||!valid()||performance.now()-start>=3000)return fail();
+      done(plan.text?'Clear snapshot. OCR unavailable. What words can you read?':
+        plan.intent==='search'?'Clear view. I cannot locate the item here. What do you see?':
+        'Clear snapshot. Object analysis unavailable. What do you see?',true)
+    },{current:valid,signal,onError:fail,pressure});
+    return close
+  }
+  function createVisionCapture({mediaDevices,permissions,makeVideo,makeCanvas,isAuthorized,onLost=()=>{}}){
+    let ticket=null,pending=false;
+    const permitted=async()=>{
+      if(typeof permissions?.query!=='function')return null;
+      try{return await permissions.query({name:'camera'})}
+      catch(e){if(e?.name==='NotSupportedError'||e?.name==='TypeError')return null;throw e}
+    };
+    const stop=()=>{
+      const active=ticket;
+      ticket=null;
+      if(!active)return;
+      active.permission?.removeEventListener('change',active.recheck);
+      active.track?.removeEventListener('ended',active.recheck);
+      active.track?.removeEventListener('mute',active.recheck);
+      release(active.stream);
+      active.clear?.();
+      if(active.video){active.video.pause();active.video.srcObject=null;}
+    };
+
+    return {stop,async start(firstUse=null){
+      if(ticket||pending)throw Error('VISION_CAPTURE_BUSY');
+      if(!isAuthorized()||!mediaDevices?.getUserMedia)
+        throw Error('VISION_CAPTURE_UNAVAILABLE');
+      const active={};
+      ticket=active;
+      pending=true;
+      const current=()=>ticket===active&&isAuthorized()&&
+        (active.permission?active.permission.state==='granted':active.streamGranted===true)&&
+        (!active.track||active.track.readyState==='live'&&!active.track.muted);
+      active.recheck=()=>{if(ticket===active){stop();onLost();}};
+      try{
+        active.permission=await permitted();
+        const prompt=!active.permission||active.permission.state==='prompt';
+        const live=()=>ticket===active&&isAuthorized()===true;
+        if(!live()||(!current()&&!(prompt&&firstUse?.requested===true&&typeof firstUse.recheck==='function')))
+          throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
+        // The default start still requires an existing grant. Only a fresh explicit
+        // start from the reviewed foreground flow can reach a browser prompt.
+        if(firstUse&&!(firstUse.requested===true&&typeof firstUse.recheck==='function'&&firstUse.topLevel===true&&firstUse.fresh?.()===true))
+          throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
+        if(!prompt)active.permission.addEventListener('change',active.recheck);
+        const stream=await mediaDevices.getUserMedia({video:firstUse?true:{width:{ideal:640},height:{ideal:480}},audio:false});
+        if(!live()){release(stream);throw Error('VISION_CAPTURE_CANCELLED');}
+        active.stream=stream;
+        if(!active.permission){
+          // No Permissions API on this runtime. Only a just-granted, live stream
+          // from this explicit foreground request can establish current access.
+          active.streamGranted=true
+        }else if(prompt){
+          const status=await permitted();
+          if(!live()||status?.state!=='granted')throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
+          active.permission=status;
+          status.addEventListener('change',active.recheck);
+        }
+        if(!current()||stream.getTracks().length!==1||stream.getAudioTracks?.().length||stream.getVideoTracks().length!==1)
+          throw Error('VISION_CAPTURE_CANCELLED');
+        active.track=stream.getVideoTracks()[0];
+        if(!active.track||active.track.readyState!=='live')throw Error('VISION_CAPTURE_UNAVAILABLE');
+        active.track.addEventListener('ended',active.recheck);
+        active.track.addEventListener('mute',active.recheck);
+        if(!current()||firstUse&&(!await firstUse.recheck()||!current()))throw Error('VISION_CAPTURE_CANCELLED');
+        const video=active.video=makeVideo();
+        video.muted=true;
+        video.playsInline=true;
+        video.srcObject=stream;
+        await video.play();
+        if(!current())throw Error('VISION_CAPTURE_CANCELLED');
+        if(workingBytes>3*1024*1024)throw Error('VISION_CAPTURE_BUDGET');
+        const canvas=makeCanvas(), probe=makeCanvas(),detail=makeCanvas();
+        detail.width=W;detail.height=H;
+        probe.width=8;probe.height=8;
+        const gate=frameGate(true),scratch=new Uint8Array(64+N),rgbaBuffer=new Uint8Array(N*4);
+        let direct=typeof globalThis.VideoFrame==='function',busy=false,serial=0;
+        let focus,expiry,frameStamp,loop,contextHistory,lastType,checkedAt=-Infinity,eviction,seenAt;
+        // Expire observation memory even if the stream freezes or pacing stops comparison.
+        const expire=()=>{
+          const left=2000-(performance.now()-seenAt);
+          if(left>0){eviction=setTimeout(expire,Math.ceil(left));return}
+          eviction=null;contextHistory?.clear();lastType=null;focus?.drop();
+          scratch.fill(0);rgbaBuffer.fill(0);
+          for(const c of [probe,detail])c.getContext('2d')?.clearRect?.(0,0,c.width,c.height)
+        };
+        const observeFrames=(read,options)=>{
+          loop?.stop();contextHistory?.clear();contextHistory=visualContext();
+          loop=streamClock(video,active.track,read,{...options,current:()=>current()&&options.current()});
+          return loop
+        };
+        const reset=()=>{clearTimeout(eviction);eviction=null;checkedAt=-Infinity;lastType=null;clearTimeout(expiry);frameStamp=undefined;contextHistory?.clear();focus?.reset();focus=null;serial++;gate.reset();scratch.fill(0);rgbaBuffer.fill(0);};
+        active.clear=()=>{loop?.stop();reset();for(const c of [canvas,probe,detail])c.width=c.height=0;};
+        const settings=active.track.getSettings?.()||{};
+        const dimensions=Object.freeze({width:settings.width||video.videoWidth,height:settings.height||video.videoHeight,
+          frameRate:Number.isFinite(settings.frameRate)?settings.frameRate:null});
+        return {active:current,dimensions,resetFilter:reset,stream:observeFrames,
+          classification:()=>lastType,mark:()=>contextHistory.mark(),relevant:id=>current()&&contextHistory.relevant(id,performance.now()),
+          release:()=>contextHistory.release(),
+          async sample({format,filter=false,maySend=true,plan,notify,watch=false}={}){
+          if(!current()){if(ticket===active)stop();return null;}
+          if(video.readyState<2||!video.videoWidth||!video.videoHeight)return null;
+          if(busy)return null;
+          busy=true;
+          const order=++serial,live=()=>current()&&order===serial;
+          try{
+          const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight));
+          const width=Math.max(1,Math.round(video.videoWidth*scale));
+          const height=Math.max(1,Math.round(video.videoHeight*scale));
+          if(!contextHistory&&!watch&&(canvas.width!==width||canvas.height!==height)){canvas.width=width;canvas.height=height;}
+          const context=canvas.getContext('2d');
+          if(!context)throw Error('VISION_CAPTURE_UNAVAILABLE');
+          const source=plan&&!watch&&!contextHistory?canvas:video;
+          if(plan){
+            focus??=focusWindow(plan,notify);
+            if(!maySend&&!watch){focus.drop();return null}
+            // Don't turn repeated reads of a paused media source into temporal evidence.
+            const stamp=video.currentTime;
+            if(!contextHistory&&Number.isFinite(stamp)){
+              if(stamp===frameStamp)return null;
+              if(stamp<frameStamp)focus.drop();
+              frameStamp=stamp
+            }
+            if(!watch&&!contextHistory)context.drawImage(video,0,0,width,height)
+          }
+          const accepted=(frame,reused=false,at=performance.now())=>{
+            let consumed=false;
+            const finish=discard=>{
+              if(consumed||!live())return;
+              consumed=true;
+              if(discard)gate.discard(scratch);else gate.sent(reused?null:frame,scratch);
+            };
+            return {frame,at,commit:()=>finish(false),discard:()=>finish(true)};
+          };
+          let key,decision,keep;
+          if(filter){
+            const pixels=probe.getContext('2d',{willReadFrequently:true});
+            if(!pixels)throw Error('VISION_CAPTURE_UNAVAILABLE');
+            pixels.drawImage(source,0,0,8,8);
+            const rgba=pixels.getImageData(0,0,8,8).data;
+            const ctx=detail.getContext('2d',{willReadFrequently:true});
+            if(!ctx)throw Error('VISION_CAPTURE_UNAVAILABLE');
+            ctx.imageSmoothingQuality='medium';
+            ctx.drawImage(source,0,0,W,H);
+            let fine,blue=2;
+            if(direct&&!contextHistory){
+              let view;
+              try{
+                view=new VideoFrame(detail,{timestamp:0});
+                if(!['BGRA','BGRX','RGBA','RGBX'].includes(view.format))throw Error('Use canvas readback');
+                blue=view.format[0]==='B'?0:2;
+                await view.copyTo(rgbaBuffer,{layout:[{offset:0,stride:W*4}]});
+                fine=rgbaBuffer;
+              }catch{direct=false;blue=2;}
+              finally{view?.close();}
+              if(!live()){rgbaBuffer.fill(0);return null;}
+            }
+            if(!fine)fine=ctx.getImageData(0,0,W,H).data;
+            key=scratch;
+            for(let i=0;i<64;i++)key[i]=(rgba[i*4]*3+rgba[i*4+1]*6+rgba[i*4+2])/10;
+            for(let i=0,j=64;i<fine.length;i+=4,j++)key[j]=(fine[i+2-blue]*3+fine[i+1]*6+fine[i+blue])/10;
+            if(contextHistory){
+              seenAt=performance.now();
+              if(!eviction)eviction=setTimeout(expire,2000);
+              lastType=contextHistory.observe(key,seenAt);
+              if(lastType!=='stable')focus?.drop()
+            }
+            if(watch){focus?.drop();return null}
+            if(contextHistory&&plan&&plan.intent!=='tracking'){
+              const sampleAt=performance.now();
+              if(lastType==='stable'&&sampleAt-checkedAt<95)return null;
+              checkedAt=sampleAt
+            }
+            decision=gate.observe(key);
+            if(plan){
+              const now=performance.now();
+              keep=focus.consider(key,decision,now);
+              if(!keep){
+                const item=focus.take(now);
+                return item?accepted(item.frame,false,item.at):null
+              }
+            }else if(!maySend||decision==='unstable'||decision==='unchanged')return null;
+            if(decision==='confirm')return accepted(gate.buffered(),true);
+          }
+          if(contextHistory){canvas.width=width;canvas.height=height;context.drawImage(video,0,0,width,height)}
+          else if(!plan)context.drawImage(video,0,0,width,height);
+          const gray=format==='gray3';
+          if(format!=null&&!gray)throw Error('unsupported format');
+          if(gray){
+            if(!plan||!live()||grayBudget>3*1024*1024)throw Error('frame unavailable');
+            canvas.width=480;canvas.height=360;
+            const fit=Math.min(1,480/video.videoWidth,360/video.videoHeight);
+            const w=Math.max(1,Math.round(fit*video.videoWidth)),h=Math.max(1,Math.round(fit*video.videoHeight));
+            context.fillStyle='#fff';context.fillRect(0,0,480,360);
+            context.drawImage(video,(480-w)>>1,(360-h)>>1,w,h);
+          }
+          const frame=gray?packGray(canvas,live):await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.7));
+          if(!live()||frame?.type!==(gray?grayType:'image/jpeg')||frame.size>64*1024)return null;
+          if(plan){
+            focus.save(keep,frame);
+            clearTimeout(expiry);expiry=setTimeout(()=>focus?.drop(),900);
+            const item=focus.take(performance.now());
+            return item?accepted(item.frame,false,item.at):null
+          }
+          return filter?accepted(frame):frame;
+          }finally{if(plan&&!watch&&canvas.width)canvas.width=0;busy=false;}
+        }};
+      }catch(error){
+        if(ticket===active)stop();
+        throw error;
+      }finally{pending=false;}
+    }};
+  };
+  // Called only by the authenticated delivery callback after decryption.
+
+return Object.assign(createVisionCapture,{observeLocal});})();
+function mountLocalCheck(doc){
+ const build=doc.getElementById('hud-build-version')?.getAttribute('data-build-id');
+ const panel=doc.querySelector('#jarvis-glasses-hud'),lock=doc.querySelector('#hud-lock');
+ const note=doc.createElement('p');note.setAttribute('role','status');
+ const title=doc.createElement('h1');title.textContent='Camera check';
+ const info=doc.createElement('p');info.textContent='Check focus and movement here. No audio, upload or saved images.';
+ const start=doc.createElement('button'),stop=doc.createElement('button');
+ start.textContent='Start camera';stop.textContent='Emergency Stop';
+ const controls=[start,stop,lock];
+ panel.replaceChildren(title,info,note,...controls);
+ panel.className='local-check'; 
+ panel.style.cssText='display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;padding:16px;justify-content:center;height:100dvh;font-size:18px';
+ for(const b of controls)b.style.cssText='position:static;display:block;min-height:44px;min-width:210px;font-size:18px';
+ let active,lease,alarm,warning=false,disabled=false,epoch=0,serial=0,pinned;
+ function begin(){return {epoch,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')}}
+ const visible=()=>location.hash==='#camera-check'&&doc.hasFocus()&&!doc.hidden&&navigator.onLine&&window===top&&isSecureContext&&doc.body.dataset.jarvisSession==='authenticated';
+ const allowed=()=>!!lease&&visible()&&!disabled&&performance.now()<lease.until&&Date.now()<lease.wall;
+ function end(message){
+   const a=active;active=null;
+   a?.abort();camera.stop();
+   start.disabled=!allowed();note.textContent=message;
+ }
+ function invalidate(){epoch++;clearTimeout(alarm);lease=null;end('Camera off. Waiting for verified access.')}
+ const camera=JarvisVisionCapture({mediaDevices:navigator.mediaDevices,permissions:navigator.permissions,
+    makeVideo:()=>doc.createElement('video'),makeCanvas:()=>doc.createElement('canvas'),
+    isAuthorized:()=>!!active&&allowed(),onLost:()=>end('Camera interrupted. Camera off.')});
+ function accept(result,t,w,request){
+   if(request.epoch!==epoch||request.id!==serial)return;
+   const p=result.localCamera;
+   if(!visible()||disabled||!p||!/^[a-f0-9]{40}$/.test(build)||p.build!==build||p.nonce!==request.nonce||Math.abs(Date.now()-p.issued)>3000||Date.now()>=p.until||p.allowed!==true||p.stopped!==false||!Number.isInteger(p.bp)||p.bp<0||p.bp>=8000||
+      !/^[a-f0-9]{64}$/.test(p.binding)||!Number.isSafeInteger(p.until)||!Number.isSafeInteger(p.issued)||
+      p.until>result.expiresAt*1000||p.until<=p.issued||p.until-p.issued>3000||
+      (pinned&&pinned!==p.binding))return invalidate();
+   pinned=p.binding;
+   if(p.bp>=8000){invalidate();note.textContent='Restricted. Camera off.';return}
+   const span=Math.min(p.until-w,p.until-p.issued,result.expiresAt*1000-w);
+   lease={binding:p.binding,until:t+span,wall:w+span};
+   if(!allowed())return invalidate();
+   clearTimeout(alarm);alarm=setTimeout(invalidate,Math.min(lease.until-performance.now(),lease.wall-Date.now()));
+   warning=p.bp>=7000;
+   if(!active){start.disabled=false;if(doc.activeElement===doc.body)start.focus();note.textContent=warning?'Budget warning. Camera off.':'Ready. Camera off.'}
+ }
+ function emergency(){disabled=true;invalidate();if(visible())lock.click()}
+ start.onclick=async e=>{
+   if(!e.isTrusted||active||!allowed())return;
+   const a=active=new AbortController(),current=()=>a===active&&allowed();
+   start.disabled=true;stop.focus();note.textContent='Requesting cameraâ€¦';
+   try{
+     const capture=await camera.start({requested:true,topLevel:true,fresh:current,recheck:current});
+     if(!current()){if(active===a)invalidate();return}
+     note.textContent='Camera on. Hold still.';
+     let used=false;
+     JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,
+       budget:{privateRemaining:()=>used?3:4,canSampleVision:()=>!used,chargePrivateSample:()=>!used&&(used=true)},
+       refresh:current,notify:(state,hint)=>{if(current())note.textContent=state==='captured'?'Focus captured. Move slightly.':hint||'Camera on. Hold still.'},
+       finish:msg=>{if(current())end(msg.endsWith('Camera off.')?msg:msg+' Camera off.')}});
+   }catch(err){
+     if(a===active)end(({NotFoundError:'Camera unavailable.',NotAllowedError:'Permission denied.',NotReadableError:'Camera busy.'})[err.name]||'Camera unavailable or permission required.')
+   }
+ };
+ lock.addEventListener('click',()=>{disabled=true;invalidate()},{capture:true});
+ stop.onclick=emergency;
+ for(const ev of ['offline','pagehide','hashchange','popstate','blur'])window.addEventListener(ev,invalidate);
+ for(const ev of ['visibilitychange','jarvis-session-locked','freeze'])doc.addEventListener(ev,invalidate);
+ window.addEventListener('jarvis-emergency-stop',emergency);
+ doc.addEventListener('keydown',e=>{
+   if(!visible())return;
+   const key=e.key||e.code||({37:'ArrowLeft',38:'ArrowUp',39:'ArrowRight',40:'ArrowDown'})[e.keyCode];
+   if(['Escape','Backspace','BrowserBack','GoBack','Back'].includes(key)){e.preventDefault();disabled=true;invalidate();location.replace(location.pathname+location.search);location.reload();return}
+   if(!/^Arrow(Up|Down|Left|Right)$/.test(key))return;
+   e.preventDefault();const list=controls.filter(b=>!b.disabled),i=list.indexOf(doc.activeElement);
+   list[(i+list.length+(/Up|Left/.test(key)?-1:1))%list.length]?.focus()
+ },true);
+ window.addEventListener('hashchange',()=>{if(location.hash!=='#camera-check'){disabled=true;invalidate();location.reload()}});
+ invalidate();return {accept,invalidate,begin}
+}
+
+    const local=windowObject.m23CameraCheck===true?mountLocalCheck(documentObject):null;
     let startupSessionPending = windowObject.JARVIS_AUTH_CONFIG?.sessionRestore === true;
     const say = (message) => { status.textContent = message; };
     // Staging-only, intentionally non-secret observability.  It records
@@ -108,10 +698,10 @@
     };
     const diagnose = (changes) => { Object.assign(diagnosticState, changes); report(); };
     const setChecking = (message = 'Checking your secure JARVIS session…') => { unlocked = false; lock.hidden = false; app.inert = true; documentObject.body.dataset.jarvisSession = 'checking_session'; code.hidden = true; if (title) title.textContent = 'CHECKING SESSION'; say(message); };
-    const stopSessionWatch = () => { sessionGeneration += 1; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = null; };
+    const stopSessionWatch = () => { local?.invalidate(); sessionGeneration += 1; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = null; };
     const setLocked = (message) => { const wasUnlocked = unlocked; stopSessionWatch(); unlocked = false; expiry = 0; if (expiryTimer !== null) clearTimer(expiryTimer); expiryTimer = null; lock.hidden = false; app.inert = true; documentObject.body.dataset.jarvisSession = 'locked'; code.hidden = true; if (title) title.textContent = 'LOCKED'; if (message) say(message); retry?.focus?.(); if (wasUnlocked) documentObject.dispatchEvent(new windowObject.Event('jarvis-session-locked')); };
     const scheduleSessionWatch = (run, delay = SESSION_WATCH_INTERVAL_MS) => { if (run !== sessionGeneration || !unlocked) return; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = setTimer(() => { sessionTimer = null; void verifySession(run); }, delay); };
-    const verifySession = async (run = sessionGeneration) => { if (run !== sessionGeneration || !unlocked || !worker) return; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', {}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; scheduleSessionWatch(run); } catch (error) { if (run !== sessionGeneration) return; if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); } };
+    const verifySession = async (run = sessionGeneration) => { const t=performance.now(),w=now(),requestId=local?.begin(); if (run !== sessionGeneration || !unlocked || !worker) return; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', local?{cameraNonce:requestId.nonce}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; local?.accept(result,t,w,requestId); scheduleSessionWatch(run); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); } };
     const startSessionWatch = () => { stopSessionWatch(); scheduleSessionWatch(sessionGeneration); };
     const unlock = (expiresAt) => { if (expiryTimer !== null) clearTimer(expiryTimer); unlocked = true; expiry = expiresAt * 1000; lock.hidden = true; app.inert = false; documentObject.body.dataset.jarvisSession = 'authenticated'; documentObject.dispatchEvent(new windowObject.Event('jarvis-session-unlocked')); expiryTimer = setTimer(() => { if (unlocked) setLocked('Your JARVIS session expired. Approve again on your iPhone.'); }, Math.max(0, expiry - now())); startSessionWatch(); };
     const stop = () => { generation++; if (timer !== null) clearTimer(timer); timer = null; busy = false; pollDelay = POLL_INTERVAL_MS; };
@@ -199,10 +789,10 @@
       })().finally(() => { startupSessionPending = false; restoreInFlight = null; });
       return restoreInFlight;
     };
-    const lockNow = async () => {
+    const lockNow = async () => { local?.invalidate();
       if (manualLock?.disabled) return false;
       if (!worker) { diagnose({ lock: 'executed', logout: 'not-configured' }); stop(); setLocked('JARVIS locked locally. Server logout is not configured; do not continue authorized work.'); return false; }
-      manualLock && (manualLock.disabled = true); diagnose({ lock: 'executed', logout: 'requested' });
+      if(local){stop();setLocked("Locked locally. Server confirmation pending.")} manualLock && (manualLock.disabled = true); diagnose({ lock: 'executed', logout: 'requested' });
       try {
         const result = await request(fetchImpl, worker, '/v1/logout', {}, { credentials: 'include', headers: { 'X-Jarvis-HUD': 'lock' } });
         if (result.loggedOut !== true) throw new Error('JARVIS could not confirm server logout.');
