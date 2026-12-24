@@ -764,7 +764,7 @@ function mountLocalCheck(doc){
  let attempts=0,active,lease,alarm,warning=false,disabled=false,epoch=0,serial=0,pinned;
  // Spend at most three earlier renewal slots per minute. Even with all
  // three, thirty normal renewal intervals still span over sixty seconds.
- let lastCheck=-Infinity,early=[],onCapture;
+ let lastCheck=-Infinity,early=[],onCapture,onAccess,resting=false,requested=false;
  function nextCheck(){
    const now=performance.now();
    early=early.filter(t=>now-t<60000);
@@ -774,6 +774,10 @@ function mountLocalCheck(doc){
  const running=()=>!frozen&&!disabled&&visible();
  function render(){access.textContent=phase}
  function begin(){
+   // An idle foreground session still verifies the phone and glasses. Only
+   // request a new camera lease on entry, explicit refresh or active capture.
+   if(resting&&!requested&&!active)return null;
+   requested=false;
    const now=performance.now();
    if(allowed()&&now-lastCheck<2000)early.push(now);
    lastCheck=now;
@@ -787,10 +791,12 @@ function mountLocalCheck(doc){
    a?.abort();camera.stop();title.hidden=false;
    if(a&&info.textContent==='Waiting for video. Local only.')info.textContent='0 frames sampled.';
    manual.disabled=start.disabled=!allowed();note.textContent=message;
+   if(a&&allowed())onCapture?.(false,performance.now()-lastCheck);
    if(!start.disabled&&(doc.activeElement===stop||doc.activeElement===doc.body))start.focus();
  }
  function invalidate(reason){
    epoch++;clearTimeout(alarm);lease=null;renewal=undefined;
+   resting=requested=false;start.textContent='Start camera';
    phase=disabled?'Access stopped.':!navigator.onLine?'Offline. Camera off.':
      typeof reason==='string'?reason:'Checking camera access…';
    render();
@@ -834,9 +840,15 @@ function mountLocalCheck(doc){
      if(lease!==issuedLease)return;
      const left=Math.min(lease.until-performance.now(),lease.wall-Date.now());
      if(left>0){alarm=setTimeout(expire,Math.ceil(left));return}
-     invalidate('AUTH-TIME Camera off.')
+     if(active||!visible()||disabled||span<1000)return invalidate('AUTH-TIME Camera off.');
+     lease=null;renewal=undefined;
+     manual.disabled=true;
+     start.textContent='Refresh access';start.disabled=false;
+     phase=(warning?'Budget warning. ':'')+'Camera idle. Refresh before capture.';render();
+     if(doc.activeElement===doc.body)start.focus()
    };
    expire();
+   resting=true;start.textContent='Start camera';
    warning=p.bp>=7000;
    phase=warning?'Budget warning. Camera permitted.':'Camera permitted.';render();
    if(!active&&allowed()){manual.disabled=start.disabled=false;if(doc.activeElement===doc.body)start.focus()}
@@ -844,6 +856,10 @@ function mountLocalCheck(doc){
  function emergency(){disabled=true;invalidate();if(visible())lock.click()}
  const activate=async (e,single=false)=>{
    if(!e.isTrusted||active)return;
+   if(!single&&resting&&!lease&&running()&&!requested&&!start.disabled){
+     requested=true;start.disabled=true;phase='Checking camera access...';render();
+     onAccess();return
+   }
    const attempt=++attempts;
    if(!allowed()){invalidate('Access expired. Wait for permission.');return}
    if(typeof navigator.mediaDevices?.getUserMedia!=='function'){
@@ -866,7 +882,13 @@ function mountLocalCheck(doc){
      JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,manual:single,
        diagnose:text=>{if(current())info.textContent=text},
        budget:{privateRemaining:()=>used?3:4,canSampleVision:()=>!used,chargePrivateSample:()=>!used&&(used=true)},
-       refresh:current,notify:(state,hint)=>{if(current())note.textContent=state==='captured'?'Focus captured\nChecking for change.':hint||guidance},
+       refresh:current,notify:(state,hint)=>{
+         if(!current())return;
+         note.textContent=state==='captured'?'Focus captured\nChecking for change.':hint||guidance;
+         // The comparison ends in 1.8 s. Skip a redundant renewal only when
+         // both clocks leave a safe margin. The expiry alarm is never moved.
+         if(state==='captured'&&Math.min(lease.until-performance.now(),lease.wall-Date.now())>2050)onCapture(true)
+       },
        finish:msg=>{if(current())end(msg.endsWith('Camera off.')?msg:msg+' Camera off.')}});
    }catch(err){
      // Only display fixed local codes. Never echo browser messages or device details.
@@ -923,7 +945,7 @@ function mountLocalCheck(doc){
  doc.addEventListener('resume',()=>{frozen=false});
  window.addEventListener('pagehide',()=>{frozen=true;invalidate('Paused. Camera off.')});
  window.addEventListener('pageshow',()=>{frozen=false});
- invalidate();return {accept,invalidate,begin,running,build,nextCheck,whenStarting:fn=>{onCapture=fn},delay:()=>Math.max(0,restrictedUntil-Date.now()),renew:allowed}
+ invalidate();return {accept,invalidate,begin,running,build,nextCheck,needsLease:()=>!!active||requested,requested:()=>requested,whenStarting:(fn,ask)=>{onCapture=fn;onAccess=ask},delay:()=>Math.max(0,restrictedUntil-Date.now()),renew:allowed}
 }
 
     const local=windowObject.m23CameraCheck===true?mountLocalCheck(documentObject):null;
@@ -950,11 +972,13 @@ function mountLocalCheck(doc){
       if(local&&(!local.running()||checking))return;
       if(local)checking=true;
       const t=performance.now(),w=now(),requestId=local&&!local.delay()?local.begin():null; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', requestId?{cameraNonce:requestId.nonce,b:local.build,renew:requestId.renewal}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; const superseded=requestId&&local.accept(result,t,w,requestId)==='superseded';
-        scheduleSessionWatch(run,local?.renew()||superseded?local.nextCheck():SESSION_WATCH_INTERVAL_MS); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'AUTH-RATE Wait for access.':'AUTH-NET Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
+        scheduleSessionWatch(run,local?.requested()?1:local?.needsLease()||superseded?local.nextCheck():SESSION_WATCH_INTERVAL_MS); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'AUTH-RATE Wait for access.':'AUTH-NET Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
       finally { if(local)checking=false; }
     };
     if(local){
-      local.whenStarting(()=>{if(!checking&&unlocked&&local.renew())scheduleSessionWatch(sessionGeneration,local.nextCheck())});
+      local.whenStarting((covered,idleAge)=>{
+        if(!checking&&unlocked&&local.renew())scheduleSessionWatch(sessionGeneration,idleAge!==undefined?Math.max(1,SESSION_WATCH_INTERVAL_MS-idleAge):covered?1900:local.nextCheck())
+      },()=>{if(!checking&&unlocked)scheduleSessionWatch(sessionGeneration,1)});
       const pause=()=>{if(sessionTimer!==null)clearTimer(sessionTimer);sessionTimer=null;};
       const resume=()=>{if(!local.renew()&&local.running()&&unlocked&&!checking)scheduleSessionWatch(sessionGeneration,120)};
       for(const ev of ['blur','offline','pagehide'])windowObject.addEventListener(ev,pause);
