@@ -430,7 +430,7 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         clearTimeout(timer);capture.resetFilter();
         timer=setTimeout(fail,3000);
         if(await refresh()!==true||!valid())return fail();
-        return done(change==='illumination'?'Focus captured. Possible lighting change.':'Focus captured. Camera or view changed.',true)
+        return done(change==='illumination'?'Focus captured\nPossible lighting change.':'Focus captured\nCamera or view changed.',true)
       }
       if(!budget.canSampleVision())return;
       const item=await capture.sample({filter:true,plan,notify:(state,hint)=>{if(valid()&&state!=='captured')notify(state,hint)}});
@@ -439,12 +439,12 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       item.discard();report();
       if(manual){
         if(!budget.chargePrivateSample()||await refresh()!==true||!valid())return fail();
-        return done('Manual snapshot captured. Camera off.',true)
+        return done('Snapshot captured\nCamera off.',true)
       }
       if(compare){
         if(!budget.chargePrivateSample())return fail();
         count++;clearTimeout(timer);
-        timer=setTimeout(()=>done('Focus captured. No clear change. Camera off.'),1800);
+        timer=setTimeout(()=>done('Focus captured\nNo clear change. Camera off.'),1800);
         notify('captured','Clear view. Checking for change.');return
       }
       if(!budget.chargePrivateSample())return fail();
@@ -745,7 +745,7 @@ return Object.assign(createVisionCapture,{observeLocal});})();
 function mountLocalCheck(doc){
  const build=doc.getElementById('hud-build-version')?.getAttribute('data-build-id');
  const panel=doc.querySelector('#jarvis-glasses-hud'),lock=doc.querySelector('#hud-lock');
- const note=doc.createElement('p');note.setAttribute('role','status');
+ const note=doc.createElement('p');note.setAttribute('role','status');note.style.whiteSpace='pre-line';
  const access=doc.createElement('p');
  const title=doc.createElement('h1');title.textContent='Camera check';
  const info=doc.createElement('p');info.textContent='Check focus and movement here. No audio, upload or saved images.';
@@ -860,12 +860,13 @@ function mountLocalCheck(doc){
      const capture=await opening;
      if(!current()){if(active===a)invalidate();return}
      if(doc.activeElement===doc.body)stop.focus();
-     note.textContent='Camera on. Hold still.';
+     const guidance=single?'Camera on. Taking snapshot.':'Camera on. Intelligent Focus. Hold still.';
+     note.textContent=guidance;
      let used=false;
      JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,manual:single,
        diagnose:text=>{if(current())info.textContent=text},
        budget:{privateRemaining:()=>used?3:4,canSampleVision:()=>!used,chargePrivateSample:()=>!used&&(used=true)},
-       refresh:current,notify:(state,hint)=>{if(current())note.textContent=state==='captured'?'Focus captured. Move slightly.':hint||'Camera on. Hold still.'},
+       refresh:current,notify:(state,hint)=>{if(current())note.textContent=state==='captured'?'Focus captured\nChecking for change.':hint||guidance},
        finish:msg=>{if(current())end(msg.endsWith('Camera off.')?msg:msg+' Camera off.')}});
    }catch(err){
      // Only display fixed local codes. Never echo browser messages or device details.
