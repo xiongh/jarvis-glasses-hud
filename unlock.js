@@ -144,6 +144,27 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
     return false;
   }
 
+  // Only for choosing a local snapshot. Scene comparisons keep their own
+  // stricter test. Compare against a fixed anchor so slow drift accumulates.
+  function steadyView(a,b){
+    if(!a)return false;
+    for(let y=-2;y<=2;y++)for(let x=-2;x<=2;x++){
+      const offset=y*W+x;
+      let residual=0,outliers=0;
+      for(let row=4;row<H-4;row+=4){
+        for(let i=64+row*W+4,end=i+W-8;i<end;i+=4){
+          const j=i+offset;
+          const d=Math.abs(a[i]+a[i+1]+a[i+W]+a[i+W+1]-b[j]-b[j+1]-b[j+W]-b[j+W+1]);
+          residual+=d;
+          if(d>96)outliers++;
+        }
+        if(outliers>45||residual>24500)break;
+      }
+      if(outliers<=45&&residual<=24500)return true;
+    }
+    return false;
+  }
+
   // The Connect assistance contract confirms stability on two matching
   // observations. Retain just that frame, then suppress further duplicates.
   function frameGate(own=false){
@@ -158,9 +179,9 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       return changed<3;
     };
     return {
-      observe(key){
+      observe(key,local=false){
         if(similar(last,key)){candidate=null;pending=null;return 'unchanged';}
-        if(!similar(candidate,key)){candidate=retain(key,next);pending=null;return 'unstable';}
+        if(!(local?steadyView(candidate,key):similar(candidate,key))){candidate=retain(key,next);pending=null;return 'unstable';}
         return pending?'confirm':'send';
       },
       buffered:()=>pending,
@@ -198,7 +219,7 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
     const intent=track?'tracking':search?'search':comparison?'comparison':guided?'guided':watch?'monitoring':reading?'reading':'focus';
     return Object.freeze({mode,intent,text:reading,compare,windowMs:300});
   }
-  function quality(a,text){
+  function quality(a,text,local=false){
     let sum=0,lo=255,hi=0,n=0,edge=0,hard=0,detail=0,border=0,bright=0,dark=0;
     for(let y=1;y<H-1;y++)for(let x=1,i=65+y*W;x<W-1;x++,i++){
       const v=a[i],d=Math.max(Math.abs(v-a[i-1]),Math.abs(v-a[i-W]));
@@ -212,13 +233,15 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       }
     }
     const sharp=detail/Math.max(1,edge),contrast=hi-lo,clipped=bright/n;
-    const reason=sum/n<37||dark>n*.92?'light':
+    const light=Math.round(sum/n);
+    const reason=local&&hi<10?'black':local&&contrast<5?'blank':
+      sum/n<37||dark>n*.92?'light':
       clipped>.98&&(hard<42||contrast<90)||clipped>.38&&clipped<.86&&contrast<90?'glare':
       contrast<42||edge<40?'visibility':
       text&&border>edge*.14?'page':
       text&&hard<42?'detail':
-      sharp<(text?41:27)?'blur':null;
-    return {reason,sharp,contrast,clipped,edge,hard,score:sharp+40*hard/Math.max(1,edge)+contrast/10}
+      sharp<(text?41:local&&contrast>=60&&hard>=8?19:27)?'blur':null;
+    return {reason,light,sharp,contrast,clipped,edge,hard,score:sharp+40*hard/Math.max(1,edge)+contrast/10}
   }
   // One compressed candidate, cleared on any discontinuity. Never store a history of pictures.
   function focusWindow(plan,notify=()=>{},windowMs=plan.windowMs){
@@ -234,7 +257,7 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         const gap=prev!==null&&(now-prev>350||now<prev);prev=now;
         if(decision==='unchanged'){drop();bad=null;show('observing');return false}
         if(gap||decision==='unstable')drop();
-        const q=quality(key,plan.text);
+        const q=plan.quality||quality(key,plan.text);
         if(q.reason||decision==='unstable'){
           bad??=now;
           const prompt=now-bad>=1600&&now-lastPrompt>=8000;
@@ -259,7 +282,7 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
   // recognition nor a slow readback can populate a queue of camera frames.
   const workingBytes=640*640*4+N*4*4+(64+N)*5+8*8*8+2*65536+4096;
   function streamClock(video,track,read,{signal,current,onError,clock=()=>performance.now(),pressure=()=>false}){
-    const native=typeof video.requestVideoFrameCallback==='function'&&typeof video.cancelVideoFrameCallback==='function';
+    let native=typeof video.requestVideoFrameCallback==='function'&&typeof video.cancelVideoFrameCallback==='function';
     const settings=track.getSettings?.()||{};
     const rate=Number.isFinite(settings.frameRate)&&settings.frameRate>0?settings.frameRate:null;
     const arm=fn=>native?video.requestVideoFrameCallback(fn):requestAnimationFrame(fn);
@@ -272,7 +295,8 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       return {...stats,ms,stride,deliveredHz:1000*stats.received/ms,processedHz:1000*stats.processed/ms,
         dropped:video.getVideoPlaybackQuality?.().droppedVideoFrames??null,total:video.getVideoPlaybackQuality?.().totalVideoFrames??null}
     };
-    const stop=()=>{if(closed)return;closed=true;signal.removeEventListener('abort',stop);try{disarm(ticket)}catch{/* closed callback cannot re-arm */}};
+    let fallback;
+    const stop=()=>{if(closed)return;closed=true;clearTimeout(fallback);signal.removeEventListener('abort',stop);try{disarm(ticket)}catch{/* closed callback cannot re-arm */}};
     const fail=()=>{if(!closed){stop();onError()}};
     async function tick(_,m){
       if(closed)return;
@@ -281,13 +305,14 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         ticket=arm(tick);
         const t=clock(),presented=m?.presentedFrames;
         const playback=native?null:video.getVideoPlaybackQuality?.();
-        const pts=m?.mediaTime??(playback?playback.totalVideoFrames-playback.droppedVideoFrames:video.currentTime);
+        const decoded=playback?.totalVideoFrames-playback?.droppedVideoFrames;
+        const pts=Number.isFinite(presented)?presented:m?.mediaTime??(Number.isFinite(decoded)?decoded:video.currentTime);
         if(!Number.isFinite(pts))return fail();
         if(Number.isFinite(presented)){
           if(seq!==undefined&&presented>seq+1)stats.missed+=presented-seq-1;
           seq=presented
         }
-        if(stamp===pts||(!native&&playback&&pts===0)){stats.duplicates++;return}
+        if(stamp===pts||(!native&&pts===0)){stats.duplicates++;return}
         if(pts<stamp){stats.regressed++;return fail()}
         stamp=pts;stats.received++;
         const born=m?.captureTime??m?.presentationTime;
@@ -308,6 +333,11 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
     }
     if(signal.aborted||!current())throw Error('VISION_CAPTURE_CANCELLED');
     signal.addEventListener('abort',stop,{once:true});ticket=arm(tick);
+    // Some displays expose video callbacks but never schedule the first one.
+    if(native&&typeof requestAnimationFrame==='function'&&typeof cancelAnimationFrame==='function')fallback=setTimeout(()=>{
+      if(closed||seq!==undefined||stamp!==undefined||!current())return;
+      disarm(ticket);native=false;stats.native=false;ticket=arm(tick)
+    },900);
     return {stop,summary}
   }
 
@@ -349,17 +379,44 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
   }
 
   // One focused snapshot and optional short, feature-only change check. The callback receives status only.
-  function observeLocal({capture,objective,signal,current,budget,refresh,notify,finish,pressure}){
-    const plan={...strategy(objective),adaptive:true};
+  function observeLocal({capture,objective,signal,current,budget,refresh,notify,finish,pressure,manual=false,diagnose}){
+    const plan={...strategy(objective),adaptive:true,local:true,manual};
     const compare=plan.compare||plan.intent==='monitoring';
     let ended=false,count=0,loop,timer,change=null;
     const valid=()=>!ended&&!signal.aborted&&current()===true&&capture.active();
-    const close=()=>{ended=true;clearTimeout(timer);loop?.stop();capture.resetFilter();signal.removeEventListener('abort',close)};
+    const close=()=>{ended=true;clearTimeout(timer);clearTimeout(monitor?.id);loop?.stop();capture.resetFilter();signal.removeEventListener('abort',close)};
     const done=(note,ok=false)=>{if(ended)return;const report=!signal.aborted&&current()===true;close();if(report)finish(note,ok)};
-    const fail=()=>done('Observation unavailable. Camera off.');
+    const reasons={light:'DIM Add light.',black:'BLACK Check lens.',blank:'FLAT Blank view.',
+      visibility:'DETAIL Move closer.',glare:'Glare. Change angle.',motion:'MOV Hold steady.',
+      blur:'SOFT Adjust distance.',encode:'Snapshot encoding failed.',slow:'Frames too far apart.',warm:'Camera still stabilizing.'};
+    const report=()=>{
+      const stats=loop?.summary(),now=performance.now(),d=plan.last;
+      const dims=capture.decoded();
+      const frozen=d&&now-d.at>1100;
+      const reason=!d?(!dims.width||!dims.height?'VID-SIZE No dimensions.':stats?.stale?'VID-STALE Frames too old.':'VID-NONE No decoded frames.'):
+        frozen?'VID-STALL Frames stopped.':reasons[plan.reason]||'No stable frame.';
+      const size=dims.width+'x'+dims.height;
+      const fps=plan.frames>1&&plan.latest>plan.first?Math.round((plan.frames-1)*1000/(plan.latest-plan.first)):'--';
+      diagnose?.(size+' '+(plan.frames||0)+' frames '+fps+' fps'+
+        (d?' · Light '+d.light+'/255 · Motion '+d.motion:''));
+      return reason
+    };
+    const fail=()=>done('VID-READ Frame error. Camera off.');
+    const began=performance.now();
+    let monitor;
+    const progress=()=>{
+      if(!valid())return;
+      const reason=report();
+      if(!count&&performance.now()-began>1400)notify('waiting',reason)
+    };
     if(!valid())return fail();
     signal.addEventListener('abort',close,{once:true});
-    timer=setTimeout(()=>done('No clear view captured. Camera off.'),5500);
+    timer=setTimeout(()=>{if(!ended&&valid())done(report()+' Camera off.');else fail()},manual?4500:7800);
+    monitor=setIntervalSafe();
+    function setIntervalSafe(){
+      const run=()=>{if(ended||!valid())return;progress();monitor.id=setTimeout(run,600)};
+      return {id:setTimeout(run,600)}
+    }
     loop=capture.stream(async()=>{
       if(!valid())return fail();
       if(budget.privateRemaining()<3)return fail();
@@ -373,16 +430,21 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         clearTimeout(timer);capture.resetFilter();
         timer=setTimeout(fail,3000);
         if(await refresh()!==true||!valid())return fail();
-        return done(change==='illumination'?'The lighting appears to have changed.':'The view changed. I cannot tell whether the camera or the scene moved.',true)
+        return done(change==='illumination'?'Focus captured. Possible lighting change.':'Focus captured. Camera or view changed.',true)
       }
       if(!budget.canSampleVision())return;
       const item=await capture.sample({filter:true,plan,notify:(state,hint)=>{if(valid()&&state!=='captured')notify(state,hint)}});
-      if(!item||!valid())return;
-      item.discard();
+      if(!valid())return;
+      if(!item){if(plan.frames===1)report();return}
+      item.discard();report();
+      if(manual){
+        if(!budget.chargePrivateSample()||await refresh()!==true||!valid())return fail();
+        return done('Manual snapshot captured. Camera off.',true)
+      }
       if(compare){
         if(!budget.chargePrivateSample())return fail();
         count++;clearTimeout(timer);
-        timer=setTimeout(()=>done('No clear change established. Camera off.'),1800);
+        timer=setTimeout(()=>done('Focus captured. No clear change. Camera off.'),1800);
         notify('captured','Clear view. Checking for change.');return
       }
       if(!budget.chargePrivateSample())return fail();
@@ -407,11 +469,14 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       if(!active)return;
       if(active.permission?.removeEventListener)active.permission.removeEventListener('change',active.permissionChanged);
       else if(active.permission&&active.permission.onchange===active.permissionChanged)active.permission.onchange=null;
+      active.stream?.removeEventListener?.('inactive',active.recheck);
+      active.video?.removeEventListener?.('error',active.recheck);
+      active.video?.removeEventListener?.('ended',active.recheck);
       active.track?.removeEventListener('ended',active.recheck);
       active.track?.removeEventListener('mute',active.recheck);
       release(active.stream);
       active.clear?.();
-      if(active.video){active.video.pause();active.video.srcObject=null;}
+      if(active.video){active.video.pause();active.video.srcObject=null;active.video.remove?.();}
     };
 
     return {stop,async start(firstUse=null){
@@ -425,10 +490,19 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         (active.permission?active.permission.state==='granted'||
           (active.streamGranted===true&&active.permission.state==='prompt'):active.streamGranted===true)&&
         (!active.track||active.track.readyState==='live'&&!active.track.muted);
-      active.recheck=()=>{if(ticket===active){stop();onLost();}};
+      active.recheck=e=>{
+        if(ticket!==active)return;
+        const message=e?.type==='mute'?'TRK-MUTE Input muted.':
+          e?.type==='inactive'?'STR-END Stream inactive.':
+          e?.type==='error'?'VID-ERR Playback error.':
+          e?.target===active.video&&active.video?'VID-END Playback ended.':
+          e?.type==='ended'?'TRK-END Camera ended.':'PERM-LOST Permission changed.';
+        stop();onLost(message)
+      };
       active.permissionChanged=()=>{
-        if(active.permission.state==='granted'&&active.streamGranted)active.streamGranted=false;
-        else active.recheck();
+        if(active.permission.state==='granted'){active.streamGranted=false;return}
+        // Any new non-granted permission event invalidates the stream.
+        active.recheck();
       };
       try{
         // Keep the browser request on the trusted activation stack. A permissions
@@ -452,7 +526,8 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         if(tracks.length!==1||stream.getAudioTracks?.().length||videoTracks.length!==1||tracks[0]!==videoTracks[0])
           throw Error('VISION_CAPTURE_CANCELLED');
         active.track=videoTracks[0];
-        if(!active.track||active.track.readyState!=='live'||active.track.muted)throw Error('VISION_CAPTURE_UNAVAILABLE');
+        if(!active.track||active.track.readyState!=='live'||stream.active===false)throw Error('VISION_TRACK_ENDED');
+        stream.addEventListener?.('inactive',active.recheck);
         active.track.addEventListener('ended',active.recheck);
         active.track.addEventListener('mute',active.recheck);
         if(firstUse){
@@ -473,13 +548,32 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
           if(typeof status?.addEventListener==='function')status.addEventListener('change',active.permissionChanged);
           else if(status&&'onchange' in status)status.onchange=active.permissionChanged;
         }
-        if(!current()||firstUse&&(!await firstUse.recheck()||!current()))throw Error('VISION_CAPTURE_CANCELLED');
+        if(!live()||(firstUse?!await firstUse.recheck()||!live():!current()))throw Error('VISION_CAPTURE_CANCELLED');
         firstUse?.stage?.('PLAY');
         const video=active.video=makeVideo();
+        video.addEventListener?.('error',active.recheck);
+        video.addEventListener?.('ended',active.recheck);
+        video.autoplay=true;
         video.muted=true;
         video.playsInline=true;
         video.srcObject=stream;
-        await video.play();
+        let startup;
+        try{
+          await Promise.race([video.play(),new Promise((_,reject)=>{
+            startup=setTimeout(()=>reject(Error('VISION_NO_VIDEO')),4500)
+          })])
+        }finally{clearTimeout(startup)}
+        // A newly created track can start muted until its first sample.
+        // Never read it while muted. A subsequent mute still stops immediately.
+        if(firstUse&&active.track.muted&&live()){
+          firstUse.stage?.('TRACK');
+          await new Promise(resolve=>{
+            const ready=()=>{clearTimeout(timer);active.track.removeEventListener('unmute',ready);resolve()};
+            const timer=setTimeout(ready,1200);
+            active.track.addEventListener('unmute',ready);
+          });
+          if(active.track.muted)throw Error('VISION_TRACK_MUTED');
+        }
         if(!current())throw Error('VISION_CAPTURE_CANCELLED');
         firstUse?.stage?.('FOCUS');
         if(workingBytes>3*1024*1024)throw Error('VISION_CAPTURE_BUDGET');
@@ -507,7 +601,7 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         const settings=active.track.getSettings?.()||{};
         const dimensions=Object.freeze({width:settings.width||video.videoWidth,height:settings.height||video.videoHeight,
           frameRate:Number.isFinite(settings.frameRate)?settings.frameRate:null});
-        return {active:current,dimensions,resetFilter:reset,stream:observeFrames,
+        return {active:current,dimensions,decoded:()=>({width:video.videoWidth||0,height:video.videoHeight||0}),resetFilter:reset,stream:observeFrames,
           classification:()=>lastType,mark:()=>contextHistory.mark(),relevant:id=>current()&&contextHistory.relevant(id,performance.now()),
           release:()=>contextHistory.release(),
           async sample({format,filter=false,maySend=true,plan,notify,watch=false}={}){
@@ -573,26 +667,38 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
             for(let i=0;i<64;i++)key[i]=(rgba[i*4]*3+rgba[i*4+1]*6+rgba[i*4+2])/10;
             for(let i=0,j=64;i<fine.length;i+=4,j++)key[j]=(fine[i+2-blue]*3+fine[i+1]*6+fine[i+blue])/10;
             if(contextHistory){
+              if(plan?.local){
+                plan.frames=(plan.frames||0)+1;
+                plan.latest=performance.now();plan.first??=plan.latest;
+              }
               seenAt=performance.now();
               if(!eviction)eviction=setTimeout(expire,2000);
               lastType=contextHistory.observe(key,seenAt);
-              if(lastType!=='stable')focus?.drop()
             }
             if(watch){focus?.drop();return null}
-            if(contextHistory&&plan&&plan.intent!=='tracking'){
-              const sampleAt=performance.now();
-              if(lastType==='stable'&&sampleAt-checkedAt<95)return null;
-              checkedAt=sampleAt
-            }
-            decision=gate.observe(key);
-            if(plan){
+            if(contextHistory&&plan?.local){
+              const now=performance.now();
+              if(now-checkedAt<85)return null;
+              const gap=now-checkedAt>350&&Number.isFinite(checkedAt);
+              checkedAt=now;
+              decision=gate.observe(key,true);
+              const q=plan.quality=quality(key,false,true);
+              const prev=plan.last;
+              plan.last={light:q.light,at:now,motion:!prev?'--':decision==='unstable'?'high':'low'};
+              plan.reason=q.reason||(gap?'slow':decision==='unstable'&&prev?'motion':'warm');
+              if(plan.manual){
+                if(q.reason==='black'||q.reason==='blank')return null;
+                keep={at:now,score:q.score}
+              }
+            }else decision=gate.observe(key);
+            if(plan&&!plan.manual){
               const now=performance.now();
               keep=focus.consider(key,decision,now);
               if(!keep){
                 const item=focus.take(now);
                 return item?accepted(item.frame,false,item.at):null
               }
-            }else if(!maySend||decision==='unstable'||decision==='unchanged')return null;
+            }else if(!plan?.manual&&(!maySend||decision==='unstable'||decision==='unchanged'))return null;
             if(decision==='confirm')return accepted(gate.buffered(),true);
           }
           if(contextHistory){canvas.width=width;canvas.height=height;context.drawImage(video,0,0,width,height)}
@@ -607,8 +713,17 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
             context.fillStyle='#fff';context.fillRect(0,0,480,360);
             context.drawImage(video,(480-w)>>1,(360-h)>>1,w,h);
           }
-          const frame=gray?packGray(canvas,live):await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.7));
-          if(!live()||frame?.type!==(gray?grayType:'image/jpeg')||frame.size>64*1024)return null;
+          let frame=gray?packGray(canvas,live):await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.7));
+          if(live()&&plan?.local&&!gray&&frame?.size>64*1024){
+            // Retry the same pixels. The live stream may already show a different scene.
+            frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.42));
+          }
+          if(!live())return null;
+          if(frame?.type!==(gray?grayType:'image/jpeg')||!frame.size||frame.size>64*1024){
+            if(plan?.local)plan.reason='encode';
+            return null
+          }
+          if(plan?.manual)return accepted(frame,false,keep.at);
           if(plan){
             focus.save(keep,frame);
             clearTimeout(expiry);expiry=setTimeout(()=>focus?.drop(),900);
@@ -636,19 +751,32 @@ function mountLocalCheck(doc){
  const info=doc.createElement('p');info.textContent='Check focus and movement here. No audio, upload or saved images.';
  const start=doc.createElement('button'),stop=doc.createElement('button');
  start.textContent='Start camera';stop.textContent='Emergency Stop';
- const controls=[start,stop,lock];
+ const manual=doc.createElement('button');
+ manual.textContent='Manual snapshot';
+ const controls=[start,stop,manual,lock];
  panel.replaceChildren(title,info,access,note,...controls);
  for(const item of [title,info,note,access])item.style.margin='0';
  access.style.minHeight=note.style.minHeight='2.4em';
  note.textContent='Camera off.';
- panel.className='local-check'; 
- panel.style.cssText='display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;padding:16px;justify-content:center;height:100dvh;font-size:18px';
+ panel.className='local-check';
+ panel.style.cssText='display:flex;flex-direction:column;gap:5px;align-items:center;text-align:center;padding:10px;justify-content:center;height:100dvh;font-size:18px';
  for(const b of controls)b.style.cssText='position:static;display:block;min-height:44px;min-width:210px;font-size:18px';
  let attempts=0,active,lease,alarm,warning=false,disabled=false,epoch=0,serial=0,pinned;
+ // Spend at most three earlier renewal slots per minute. Even with all
+ // three, thirty normal renewal intervals still span over sixty seconds.
+ let lastCheck=-Infinity,early=[],onCapture;
+ function nextCheck(){
+   const now=performance.now();
+   early=early.filter(t=>now-t<60000);
+   return Math.max(1,(active&&early.length<3?1500:2100)-(now-lastCheck))
+ }
  let renewal,phase='',frozen=false,restrictedUntil=0;
  const running=()=>!frozen&&!disabled&&visible();
  function render(){access.textContent=phase}
  function begin(){
+   const now=performance.now();
+   if(allowed()&&now-lastCheck<2000)early.push(now);
+   lastCheck=now;
    if(!allowed()){phase='Checking camera access...';render()}
    return {epoch,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),renewal:allowed()?renewal:undefined}
  }
@@ -656,8 +784,9 @@ function mountLocalCheck(doc){
  const allowed=()=>!!lease&&visible()&&!disabled&&performance.now()<lease.until&&Date.now()<lease.wall;
  function end(message){
    const a=active;active=null;
-   a?.abort();camera.stop();
-   start.disabled=!allowed();note.textContent=message;
+   a?.abort();camera.stop();title.hidden=false;
+   if(a&&info.textContent==='Waiting for video. Local only.')info.textContent='0 frames sampled.';
+   manual.disabled=start.disabled=!allowed();note.textContent=message;
    if(!start.disabled&&(doc.activeElement===stop||doc.activeElement===doc.body))start.focus();
  }
  function invalidate(reason){
@@ -666,18 +795,25 @@ function mountLocalCheck(doc){
      typeof reason==='string'?reason:'Checking camera access…';
    render();
    if(active){
-     const moved=['blur','visibilitychange','pagehide','freeze'].includes(reason?.type);
-     end(moved?'Paused. Camera off. Select Start again.':'Access interrupted. Camera off. Select Start when ready.');
+     const moved=({blur:'UI-BLUR',visibilitychange:'UI-VIS',pagehide:'UI-HIDE',freeze:'UI-FREEZE'})[reason?.type];
+     const detail=reason?.type==='offline'?'Offline.':typeof reason==='string'?reason:'Access lost.';
+     end(moved?moved+' Paused. Camera off. Start again.':'Access interrupted. '+detail);
    }
-   else start.disabled=true;
+   else manual.disabled=start.disabled=true;
  }
  const camera=JarvisVisionCapture({mediaDevices:navigator.mediaDevices,permissions:navigator.permissions,
-    makeVideo:()=>doc.createElement('video'),makeCanvas:()=>doc.createElement('canvas'),
-    isAuthorized:()=>!!active&&allowed(),onLost:()=>end('Camera interrupted. Camera off.')});
+    makeVideo:()=>{
+      const preview=doc.createElement('video');
+      preview.style.cssText='display:block;width:84px;height:54px;object-fit:contain';
+      preview.setAttribute('aria-hidden','true');
+      title.hidden=true;panel.insertBefore?.(preview,info);
+      return preview
+    },makeCanvas:()=>doc.createElement('canvas'),
+    isAuthorized:()=>!!active&&allowed(),onLost:message=>end(message+' Camera off.')});
  function accept(result,t,w,request){
-   if(request.epoch!==epoch||request.id!==serial)return;
+   if(request.epoch!==epoch||request.id!==serial)return 'superseded';
    const p=result.localCamera;
-   if(!p)return invalidate('Camera access unavailable. Check Phone Hub.');
+   if(!p)return invalidate('AUTH-MISSING Check Phone Hub.');
    if(p.stopped===true)return invalidate('Access stopped. Camera off.');
    if(Number.isInteger(p.bp)&&p.bp>=8000){
      restrictedUntil=Date.now()+60000;
@@ -686,18 +822,27 @@ function mountLocalCheck(doc){
    if(!visible()||disabled||!p||!/^[a-f0-9]{40}$/.test(build)||p.build!==build||p.nonce!==request.nonce||Math.abs(Date.now()-p.issued)>3000||Date.now()>=p.until||p.allowed!==true||p.stopped!==false||!Number.isInteger(p.bp)||p.bp<0||p.bp>=8000||
       !/^[a-f0-9]{64}$/.test(p.binding)||!Number.isSafeInteger(p.until)||!Number.isSafeInteger(p.issued)||
       p.until>result.expiresAt*1000||p.until<=p.issued||p.until-p.issued>3000||
-      !/^[0-9a-f]{64}$/.test(p.renewal)||(pinned&&pinned!==p.binding))return invalidate('Access stale or invalid. Camera off.');
+      !/^[0-9a-f]{64}$/.test(p.renewal)||(pinned&&pinned!==p.binding))return invalidate('AUTH-INVALID Camera off.');
+   if(active&&!allowed())end('AUTH-TIME Access expired. Start again.');
    pinned=p.binding;renewal={at:p.issued,proof:p.renewal};
    const span=Math.min(p.until-w,p.until-p.issued,result.expiresAt*1000-w);
    lease={binding:p.binding,until:t+span,wall:w+span};
-   if(!allowed())return invalidate();
-   clearTimeout(alarm);alarm=setTimeout(()=>invalidate('Refreshing access. Wait for Start.'),Math.min(lease.until-performance.now(),lease.wall-Date.now()));
+   if(!allowed())return invalidate('AUTH-LATE Reply expired.');
+   clearTimeout(alarm);
+   const issuedLease=lease;
+   const expire=()=>{
+     if(lease!==issuedLease)return;
+     const left=Math.min(lease.until-performance.now(),lease.wall-Date.now());
+     if(left>0){alarm=setTimeout(expire,Math.ceil(left));return}
+     invalidate('AUTH-TIME Camera off.')
+   };
+   expire();
    warning=p.bp>=7000;
    phase=warning?'Budget warning. Camera permitted.':'Camera permitted.';render();
-   if(!active){start.disabled=false;if(doc.activeElement===doc.body)start.focus()}
+   if(!active&&allowed()){manual.disabled=start.disabled=false;if(doc.activeElement===doc.body)start.focus()}
  }
  function emergency(){disabled=true;invalidate();if(visible())lock.click()}
- const activate=async e=>{
+ const activate=async (e,single=false)=>{
    if(!e.isTrusted||active)return;
    const attempt=++attempts;
    if(!allowed()){invalidate('Access expired. Wait for permission.');return}
@@ -709,13 +854,16 @@ function mountLocalCheck(doc){
    try{
      // Request directly from the wearer action, before moving focus.
      const opening=camera.start({requested:true,topLevel:true,fresh:current,recheck:current,stage:s=>{stage=s}});
-     start.disabled=true;note.textContent="Requesting camera...";
+     manual.disabled=start.disabled=true;note.textContent="Requesting camera...";
+     info.textContent='Waiting for video. Local only.';
+     onCapture?.();
      const capture=await opening;
      if(!current()){if(active===a)invalidate();return}
      if(doc.activeElement===doc.body)stop.focus();
      note.textContent='Camera on. Hold still.';
      let used=false;
-     JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,
+     JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,manual:single,
+       diagnose:text=>{if(current())info.textContent=text},
        budget:{privateRemaining:()=>used?3:4,canSampleVision:()=>!used,chargePrivateSample:()=>!used&&(used=true)},
        refresh:current,notify:(state,hint)=>{if(current())note.textContent=state==='captured'?'Focus captured. Move slightly.':hint||'Camera on. Hold still.'},
        finish:msg=>{if(current())end(msg.endsWith('Camera off.')?msg:msg+' Camera off.')}});
@@ -733,6 +881,9 @@ function mountLocalCheck(doc){
        ['NotSupportedError','UNSUPPORTED Camera not supported.']
      ]).get(err?.name);
      const message=stage+'-'+(reason||(
+       err?.message==='VISION_TRACK_MUTED'?'MUTE No camera signal.':
+       err?.message==='VISION_TRACK_ENDED'?'END Camera ended at startup.':
+       err?.message==='VISION_NO_VIDEO'?'TIME No video playback.':
        err?.message==='VISION_CAPTURE_BUSY'?'WAIT Finish the pending request.':
        err?.message==='VISION_PERMISSION_DENIED'?'DENIED Camera access denied.':
        err?.message==='VISION_PERMISSION_TIMEOUT'?'TIME Camera check timed out. Try again.':
@@ -742,7 +893,8 @@ function mountLocalCheck(doc){
      else if(reason&&!active&&!disabled&&attempt===attempts&&visible())note.textContent=message;
    }
  };
- start.onclick=activate;
+ start.onclick=e=>activate(e);
+ manual.onclick=e=>activate(e,true);
  lock.addEventListener('click',()=>{disabled=true;invalidate()},{capture:true});
  stop.onclick=emergency;
  for(const ev of ['offline','pagehide','hashchange','popstate','blur'])window.addEventListener(ev,invalidate);
@@ -753,9 +905,9 @@ function mountLocalCheck(doc){
    const key=e.key||e.code||({37:'ArrowLeft',38:'ArrowUp',39:'ArrowRight',40:'ArrowDown'})[e.keyCode];
    if(['Enter','NumpadEnter','Select',' ','Space'].includes(key)||e.keyCode===13||e.keyCode===23){
      if(e.repeat){e.preventDefault();return}
-     if(doc.activeElement===start||doc.activeElement===doc.body){
+     if(doc.activeElement===start||doc.activeElement===manual||doc.activeElement===doc.body){
        e.preventDefault();e.stopImmediatePropagation();
-       if(doc.activeElement===start&&!start.disabled)void activate(e);
+       if((doc.activeElement===start||doc.activeElement===manual)&&!doc.activeElement.disabled)void activate(e,doc.activeElement===manual);
        else if(!active)note.textContent='Wait for Start camera to light up, then press again.';
      }
      return
@@ -770,7 +922,7 @@ function mountLocalCheck(doc){
  doc.addEventListener('resume',()=>{frozen=false});
  window.addEventListener('pagehide',()=>{frozen=true;invalidate('Paused. Camera off.')});
  window.addEventListener('pageshow',()=>{frozen=false});
- invalidate();return {accept,invalidate,begin,running,build,delay:()=>Math.max(0,restrictedUntil-Date.now()),renew:allowed}
+ invalidate();return {accept,invalidate,begin,running,build,nextCheck,whenStarting:fn=>{onCapture=fn},delay:()=>Math.max(0,restrictedUntil-Date.now()),renew:allowed}
 }
 
     const local=windowObject.m23CameraCheck===true?mountLocalCheck(documentObject):null;
@@ -796,12 +948,14 @@ function mountLocalCheck(doc){
       if (run !== sessionGeneration || !unlocked || !worker) return;
       if(local&&(!local.running()||checking))return;
       if(local)checking=true;
-      const t=performance.now(),w=now(),requestId=local&&!local.delay()?local.begin():null; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', requestId?{cameraNonce:requestId.nonce,b:local.build,renew:requestId.renewal}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; if(requestId)local.accept(result,t,w,requestId); scheduleSessionWatch(run,local?.renew()?Math.max(300,2100-(performance.now()-t)):SESSION_WATCH_INTERVAL_MS); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'Too many checks. Wait for access.':'Session check failed. Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
+      const t=performance.now(),w=now(),requestId=local&&!local.delay()?local.begin():null; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', requestId?{cameraNonce:requestId.nonce,b:local.build,renew:requestId.renewal}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; const superseded=requestId&&local.accept(result,t,w,requestId)==='superseded';
+        scheduleSessionWatch(run,local?.renew()||superseded?local.nextCheck():SESSION_WATCH_INTERVAL_MS); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'AUTH-RATE Wait for access.':'AUTH-NET Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
       finally { if(local)checking=false; }
     };
     if(local){
+      local.whenStarting(()=>{if(!checking&&unlocked&&local.renew())scheduleSessionWatch(sessionGeneration,local.nextCheck())});
       const pause=()=>{if(sessionTimer!==null)clearTimer(sessionTimer);sessionTimer=null;};
-      const resume=()=>{if(local.running()&&unlocked&&!checking)scheduleSessionWatch(sessionGeneration,120)};
+      const resume=()=>{if(!local.renew()&&local.running()&&unlocked&&!checking)scheduleSessionWatch(sessionGeneration,120)};
       for(const ev of ['blur','offline','pagehide'])windowObject.addEventListener(ev,pause);
       for(const ev of ['focus','online','pageshow'])windowObject.addEventListener(ev,resume);
       documentObject.addEventListener('freeze',pause);
@@ -973,7 +1127,7 @@ function mountLocalCheck(doc){
       if (startupSessionPending) return;
       if (documentObject.hidden) { stop(); if (!unlocked) setLocked('JARVIS is locked.'); }
       else if (expiry && expiry <= now()) { stop(); setLocked('Your JARVIS session expired. Approve again on your iPhone.'); void start(); }
-      else if (unlocked) void verifySession();
+      else if (unlocked&&!local?.renew()) void verifySession();
       else if (!unlocked && !busy) void start();
     });
     report(); setChecking();
