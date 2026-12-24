@@ -14,7 +14,7 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
       if(path.includes('..'))return route.fulfill({status:404,body:''});
       try{
         let body=readFileSync(join(root,path));
-        if(path==='index.html')body=String(body).replace('<script src="./connectors.js"></script>','<script>window.JARVIS_AUTH_CONFIG={enabled:false};</script><script src="./connectors.js"></script>');
+        if(path==='index.html')body=String(body).replace('<script src="./connectors.js"></script>','<script>window.JARVIS_AUTH_CONFIG={enabled:true,sessionRestore:true,hudOrigin:location.origin,workerUrl:"https://jarvis-auth-staging.hlao-xiong.workers.dev"};</script><script src="./connectors.js"></script>');
         await route.fulfill({body,contentType:({'.js':'text/javascript','.css':'text/css','.html':'text/html','.json':'application/json'})[extname(path)]||'application/octet-stream'});
       }catch{await route.fulfill({status:404,body:''});}
     });
@@ -31,8 +31,14 @@ const root=join(__dirname,'..'),origin='https://jarvis-hud-staging.hlao-xiong.wo
       const channels=Array.from({length:15},(_,i)=>({key:String(i).padStart(43,'k'),title:i===0?'general':i<3?'Team4X':'channel-'+i,isMember:i!==3&&i!==4,...(i===4?{canRead:true}:{}),selection:String(i).padStart(43,'s')}));
       return route.fulfill({headers:{'access-control-allow-origin':origin},json:input.selection?{kind:'messages',items:Array.from({length:15},(_,i)=>({text:'Visible read-only message '+i+' '+('long content '.repeat(20))})),next:null}:{kind:'channels',items:[...channels,{...channels[1],selection:'duplicate-selection'}],next:null}});
     });
-    await page.goto(origin,{waitUntil:'networkidle'});
-    await page.evaluate(()=>document.body.dataset.jarvisSession='authenticated');
+    // Exercise the HUD's real session gate using synthetic browser responses.
+  await page.route('https://jarvis-auth-staging.hlao-xiong.workers.dev/v1/hud/session/{restore,status,activity}',async route=>{
+    const now=Math.floor(await page.evaluate(()=>Date.now())/1000);
+    return route.fulfill({headers:{'access-control-allow-origin':origin,'access-control-allow-credentials':'true'},json:{
+      authorized:true,session:'restored',expiresAt:now+3600,assertion:'fixture.only.test',assertionExpiresAt:now+60
+    }});
+  });
+  await page.goto(origin,{waitUntil:'networkidle'});
     await page.getByRole('button',{name:'OPEN JARVIS MENU'}).click();
     await page.getByRole('button',{name:/^MEDIA/}).click();
     await page.locator('[data-media-app="slack"]').click();
