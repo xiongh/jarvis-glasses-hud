@@ -631,7 +631,17 @@ function mountLocalCheck(doc){
  panel.style.cssText='display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;padding:16px;justify-content:center;height:100dvh;font-size:18px';
  for(const b of controls)b.style.cssText='position:static;display:block;min-height:44px;min-width:210px;font-size:18px';
  let attempts=0,active,lease,alarm,warning=false,disabled=false,epoch=0,serial=0,pinned;
- function begin(){return {epoch,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')}}
+ let deadline=0,clockTimer,phase='',frozen=false;
+ const running=()=>!frozen&&!disabled&&visible();
+ function render(){
+   clearTimeout(clockTimer);
+   const left=Math.ceil((deadline-Date.now())/1000);
+   const time=left>0?Math.floor(left/60)+':'+String(left%60).padStart(2,'0')+' left. ':'';
+   access.textContent=time+phase;
+   if(left>0&&running())clockTimer=setTimeout(render,Math.min(1000,deadline-Date.now()));
+   else if(deadline&&left<=0){deadline=0;invalidate('Test window ended. Camera off.')}
+ }
+ function begin(){if(!allowed()){phase='Checking camera access...';render()}return {epoch,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')}}
  const visible=()=>location.hash==='#camera-check'&&doc.hasFocus()&&!doc.hidden&&navigator.onLine&&window===top&&isSecureContext&&doc.body.dataset.jarvisSession==='authenticated';
  const allowed=()=>!!lease&&visible()&&!disabled&&performance.now()<lease.until&&Date.now()<lease.wall;
  function end(message){
@@ -641,8 +651,9 @@ function mountLocalCheck(doc){
  }
  function invalidate(reason){
    epoch++;clearTimeout(alarm);lease=null;
-   access.textContent=disabled?'Access stopped.':!navigator.onLine?'Offline. Camera off.':
+   phase=disabled?'Access stopped.':!navigator.onLine?'Offline. Camera off.':
      typeof reason==='string'?reason:'Checking camera access…';
+   render();
    if(active)end('Access interrupted. Camera off. Select Start when ready.');
    else start.disabled=true;
  }
@@ -652,20 +663,23 @@ function mountLocalCheck(doc){
  function accept(result,t,w,request){
    if(request.epoch!==epoch||request.id!==serial)return;
    const p=result.localCamera;
-   if(!p)return invalidate('No current camera grant. Check the test window.');
+   if(!p)return invalidate('Waiting for a test window. Keep Vision open.');
+   if(p.expired===true)return invalidate('Test window ended. Camera off.');
    if(p.stopped===true)return invalidate('Access stopped. Camera off.');
    if(Number.isInteger(p.bp)&&p.bp>=8000)return invalidate(p.bp>=9000?'Budget stop. Camera off.':'Budget restricted. Camera off.');
    if(!visible()||disabled||!p||!/^[a-f0-9]{40}$/.test(build)||p.build!==build||p.nonce!==request.nonce||Math.abs(Date.now()-p.issued)>3000||Date.now()>=p.until||p.allowed!==true||p.stopped!==false||!Number.isInteger(p.bp)||p.bp<0||p.bp>=8000||
       !/^[a-f0-9]{64}$/.test(p.binding)||!Number.isSafeInteger(p.until)||!Number.isSafeInteger(p.issued)||
       p.until>result.expiresAt*1000||p.until<=p.issued||p.until-p.issued>3000||
-      (pinned&&pinned!==p.binding))return invalidate('Access stale or invalid. Camera off.');
-   pinned=p.binding;
+      !Number.isSafeInteger(p.started)||!Number.isSafeInteger(p.end)||p.end-p.started!==240000||
+      p.started>p.issued||p.end<p.until||p.end>result.expiresAt*1000||
+      (deadline&&deadline!==p.end)||(pinned&&pinned!==p.binding))return invalidate('Access stale or invalid. Camera off.');
+   pinned=p.binding;deadline=p.end;
    const span=Math.min(p.until-w,p.until-p.issued,result.expiresAt*1000-w);
    lease={binding:p.binding,until:t+span,wall:w+span};
    if(!allowed())return invalidate();
-   clearTimeout(alarm);alarm=setTimeout(invalidate,Math.min(lease.until-performance.now(),lease.wall-Date.now()));
+   clearTimeout(alarm);alarm=setTimeout(()=>invalidate('Refreshing access. Wait for Start.'),Math.min(lease.until-performance.now(),lease.wall-Date.now()));
    warning=p.bp>=7000;
-   access.textContent=warning?'Budget warning. Camera permitted.':'Camera permitted.';
+   phase=warning?'Budget warning. Camera permitted.':'Camera permitted.';render();
    if(!active){start.disabled=false;if(doc.activeElement===doc.body)start.focus()}
  }
  function emergency(){disabled=true;invalidate();if(visible())lock.click()}
@@ -717,7 +731,11 @@ function mountLocalCheck(doc){
    list[(i+list.length+(/Up|Left/.test(key)?-1:1))%list.length]?.focus()
  },true);
  window.addEventListener('hashchange',()=>{if(location.hash!=='#camera-check'){disabled=true;invalidate();location.reload()}});
- invalidate();return {accept,invalidate,begin}
+ doc.addEventListener('freeze',()=>{frozen=true;invalidate('Paused. Camera off.')});
+ doc.addEventListener('resume',()=>{frozen=false});
+ window.addEventListener('pagehide',()=>{frozen=true;invalidate('Paused. Camera off.')});
+ window.addEventListener('pageshow',()=>{frozen=false});
+ invalidate();return {accept,invalidate,begin,running,build}
 }
 
     const local=windowObject.m23CameraCheck===true?mountLocalCheck(documentObject):null;
@@ -737,8 +755,23 @@ function mountLocalCheck(doc){
     const setChecking = (message = 'Checking your secure JARVIS session…') => { unlocked = false; lock.hidden = false; app.inert = true; documentObject.body.dataset.jarvisSession = 'checking_session'; code.hidden = true; if (title) title.textContent = 'CHECKING SESSION'; say(message); };
     const stopSessionWatch = () => { local?.invalidate(); sessionGeneration += 1; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = null; };
     const setLocked = (message) => { const wasUnlocked = unlocked; stopSessionWatch(); unlocked = false; expiry = 0; if (expiryTimer !== null) clearTimer(expiryTimer); expiryTimer = null; lock.hidden = false; app.inert = true; documentObject.body.dataset.jarvisSession = 'locked'; code.hidden = true; if (title) title.textContent = 'LOCKED'; if (message) say(message); retry?.focus?.(); if (wasUnlocked) documentObject.dispatchEvent(new windowObject.Event('jarvis-session-locked')); };
-    const scheduleSessionWatch = (run, delay = SESSION_WATCH_INTERVAL_MS) => { if (run !== sessionGeneration || !unlocked) return; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = setTimer(() => { sessionTimer = null; void verifySession(run); }, delay); };
-    const verifySession = async (run = sessionGeneration) => { const t=performance.now(),w=now(),requestId=local?.begin(); if (run !== sessionGeneration || !unlocked || !worker) return; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', local?{cameraNonce:requestId.nonce}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; local?.accept(result,t,w,requestId); scheduleSessionWatch(run); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'Too many checks. Wait for access.':'Session check failed. Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); } };
+    const scheduleSessionWatch = (run, delay = SESSION_WATCH_INTERVAL_MS) => { if (run !== sessionGeneration || !unlocked || (local&&!local.running())) return; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = setTimer(() => { sessionTimer = null; void verifySession(run); }, delay); };
+    let checking=false;
+    const verifySession = async (run = sessionGeneration) => {
+      if (run !== sessionGeneration || !unlocked || !worker) return;
+      if(local&&(!local.running()||checking))return;
+      if(local)checking=true;
+      const t=performance.now(),w=now(),requestId=local?.begin(); try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', local?{cameraNonce:requestId.nonce,b:local.build}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; local?.accept(result,t,w,requestId); scheduleSessionWatch(run); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'Too many checks. Wait for access.':'Session check failed. Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
+      finally { if(local)checking=false; }
+    };
+    if(local){
+      const pause=()=>{if(sessionTimer!==null)clearTimer(sessionTimer);sessionTimer=null;};
+      const resume=()=>{if(local.running()&&unlocked&&!checking)scheduleSessionWatch(sessionGeneration,120)};
+      for(const ev of ['blur','offline','pagehide'])windowObject.addEventListener(ev,pause);
+      for(const ev of ['focus','online','pageshow'])windowObject.addEventListener(ev,resume);
+      documentObject.addEventListener('freeze',pause);
+      documentObject.addEventListener('resume',resume);
+    }
     const startSessionWatch = () => { stopSessionWatch(); scheduleSessionWatch(sessionGeneration, local ? 0 : SESSION_WATCH_INTERVAL_MS); };
     const unlock = (expiresAt) => { if (expiryTimer !== null) clearTimer(expiryTimer); unlocked = true; expiry = expiresAt * 1000; lock.hidden = true; app.inert = false; documentObject.body.dataset.jarvisSession = 'authenticated'; documentObject.dispatchEvent(new windowObject.Event('jarvis-session-unlocked')); expiryTimer = setTimer(() => { if (unlocked) setLocked('Your JARVIS session expired. Approve again on your iPhone.'); }, Math.max(0, expiry - now())); startSessionWatch(); };
     const stop = () => { generation++; if (timer !== null) clearTimer(timer); timer = null; busy = false; pollDelay = POLL_INTERVAL_MS; };
