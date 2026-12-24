@@ -405,7 +405,8 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       const active=ticket;
       ticket=null;
       if(!active)return;
-      active.permission?.removeEventListener('change',active.recheck);
+      if(active.permission?.removeEventListener)active.permission.removeEventListener('change',active.permissionChanged);
+      else if(active.permission&&active.permission.onchange===active.permissionChanged)active.permission.onchange=null;
       active.track?.removeEventListener('ended',active.recheck);
       active.track?.removeEventListener('mute',active.recheck);
       release(active.stream);
@@ -421,9 +422,14 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       ticket=active;
       pending=true;
       const current=()=>ticket===active&&isAuthorized()&&
-        (active.permission?active.permission.state==='granted':active.streamGranted===true)&&
+        (active.permission?active.permission.state==='granted'||
+          (active.streamGranted===true&&active.permission.state==='prompt'):active.streamGranted===true)&&
         (!active.track||active.track.readyState==='live'&&!active.track.muted);
       active.recheck=()=>{if(ticket===active){stop();onLost();}};
+      active.permissionChanged=()=>{
+        if(active.permission.state==='granted'&&active.streamGranted)active.streamGranted=false;
+        else active.recheck();
+      };
       try{
         // Keep the browser request on the trusted activation stack. A permissions
         // query may stall or consume the transient gesture on the display.
@@ -436,34 +442,37 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         // start from the reviewed foreground flow can reach a browser prompt.
         if(firstUse&&!(firstUse.requested===true&&typeof firstUse.recheck==='function'&&firstUse.topLevel===true&&firstUse.fresh?.()===true))
           throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
-        if(!prompt)active.permission.addEventListener('change',active.recheck);
+        if(!prompt)active.permission.addEventListener('change',active.permissionChanged);
         firstUse?.stage?.('GUM');
         const stream=await mediaDevices.getUserMedia({video:firstUse?true:{width:{ideal:640},height:{ideal:480}},audio:false});
         if(!live()){release(stream);throw Error('VISION_CAPTURE_CANCELLED');}
         active.stream=stream;
-        if(firstUse){
-          firstUse?.stage?.('PERM');
-          active.permission=await permitted();
-          if(!live())throw Error('VISION_CAPTURE_CANCELLED');
-          if(active.permission?.state==='denied')throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
-        }
-        if(!active.permission){
-          // No Permissions API on this runtime. Only a just-granted, live stream
-          // from this explicit foreground request can establish current access.
-          active.streamGranted=true
-        }else if(prompt){
-          const status=active.permission;
-          if(!live()||status?.state!=='granted')throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
-          active.permission=status;
-          status.addEventListener('change',active.recheck);
-        }
         firstUse?.stage?.('TRACK');
-        if(!current()||stream.getTracks().length!==1||stream.getAudioTracks?.().length||stream.getVideoTracks().length!==1)
+        const tracks=stream.getTracks(),videoTracks=stream.getVideoTracks();
+        if(tracks.length!==1||stream.getAudioTracks?.().length||videoTracks.length!==1||tracks[0]!==videoTracks[0])
           throw Error('VISION_CAPTURE_CANCELLED');
-        active.track=stream.getVideoTracks()[0];
-        if(!active.track||active.track.readyState!=='live')throw Error('VISION_CAPTURE_UNAVAILABLE');
+        active.track=videoTracks[0];
+        if(!active.track||active.track.readyState!=='live'||active.track.muted)throw Error('VISION_CAPTURE_UNAVAILABLE');
         active.track.addEventListener('ended',active.recheck);
         active.track.addEventListener('mute',active.recheck);
+        if(firstUse){
+          firstUse.stage?.('PERM');
+          let timeout;
+          try{
+            active.permission=await Promise.race([permitted(),new Promise((_,reject)=>{
+              timeout=setTimeout(()=>reject(Error('VISION_PERMISSION_TIMEOUT')),1500);
+            })]);
+          }finally{clearTimeout(timeout)}
+          if(!live())throw Error('VISION_CAPTURE_CANCELLED');
+          const status=active.permission;
+          if(status?.state==='denied')throw Error('VISION_PERMISSION_DENIED');
+          if(status&&status.state!=='granted'&&status.state!=='prompt')throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
+          // A prompt state can persist for a one-use stream. Trust only this
+          // explicit request's live video track, never a future request.
+          active.streamGranted=!status||status.state==='prompt';
+          if(typeof status?.addEventListener==='function')status.addEventListener('change',active.permissionChanged);
+          else if(status&&'onchange' in status)status.onchange=active.permissionChanged;
+        }
         if(!current()||firstUse&&(!await firstUse.recheck()||!current()))throw Error('VISION_CAPTURE_CANCELLED');
         firstUse?.stage?.('PLAY');
         const video=active.video=makeVideo();
@@ -649,13 +658,17 @@ function mountLocalCheck(doc){
    const a=active;active=null;
    a?.abort();camera.stop();
    start.disabled=!allowed();note.textContent=message;
+   if(!start.disabled&&(doc.activeElement===stop||doc.activeElement===doc.body))start.focus();
  }
  function invalidate(reason){
    epoch++;clearTimeout(alarm);lease=null;renewal=undefined;
    phase=disabled?'Access stopped.':!navigator.onLine?'Offline. Camera off.':
      typeof reason==='string'?reason:'Checking camera access…';
    render();
-   if(active)end('Access interrupted. Camera off. Select Start when ready.');
+   if(active){
+     const moved=['blur','visibilitychange','pagehide','freeze'].includes(reason?.type);
+     end(moved?'Paused. Camera off. Select Start again.':'Access interrupted. Camera off. Select Start when ready.');
+   }
    else start.disabled=true;
  }
  const camera=JarvisVisionCapture({mediaDevices:navigator.mediaDevices,permissions:navigator.permissions,
@@ -696,9 +709,10 @@ function mountLocalCheck(doc){
    try{
      // Request directly from the wearer action, before moving focus.
      const opening=camera.start({requested:true,topLevel:true,fresh:current,recheck:current,stage:s=>{stage=s}});
-     start.disabled=true;stop.focus();note.textContent="Requesting camera...";
+     start.disabled=true;note.textContent="Requesting camera...";
      const capture=await opening;
      if(!current()){if(active===a)invalidate();return}
+     if(doc.activeElement===doc.body)stop.focus();
      note.textContent='Camera on. Hold still.';
      let used=false;
      JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,
@@ -720,6 +734,8 @@ function mountLocalCheck(doc){
      ]).get(err?.name);
      const message=stage+'-'+(reason||(
        err?.message==='VISION_CAPTURE_BUSY'?'WAIT Finish the pending request.':
+       err?.message==='VISION_PERMISSION_DENIED'?'DENIED Camera access denied.':
+       err?.message==='VISION_PERMISSION_TIMEOUT'?'TIME Camera check timed out. Try again.':
        err?.message==='VISION_CAMERA_PERMISSION_REQUIRED'?'CHECK Camera permission unconfirmed.':
        'OFF Camera could not start.'));
      if(a===active)end(message);
