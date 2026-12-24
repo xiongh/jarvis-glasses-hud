@@ -672,7 +672,7 @@
     };
     const back = () => {
       if (state.screen === 'weather' || state.screen === 'slack' || state.screen === 'media-status' || state.screen === 'google-app' || state.screen === 'connect-app' || state.screen === 'youtube' || (state.screen === 'chat' && state.launch === 'media')) state = { ...state, screen: 'media-apps', mediaBackFocused: false, launch: '' };
-      else if (state.screen === 'detail' || state.screen === 'chat' || state.screen === 'connect-apps') state = { ...state, screen: 'menu' };
+      else if (state.screen === 'detail' || state.screen === 'chat' || state.screen === 'connect-apps' || state.screen === 'media-apps') state = { ...state, screen: 'menu', mediaBackFocused:false, mediaAppId:'', launch:'' };
       else if (state.screen === 'menu') state = { ...state, screen: 'welcome' };
       return commit();
     };
@@ -695,7 +695,7 @@
       const selected=mediaApps[state.mediaSelected]?.id,next=[...(!youtubeManaged?[MEDIA_APPS.find(a=>a.id==='youtube')]:[]),...(catalog.apps||[]).filter(a=>!['drive','sheets','notion','todoist'].includes(a.id)&&(!youtubeManaged?a.id!=='youtube':true)).map(a=>({...MEDIA_APPS.find(old=>old.id===a.id),id:a.id,title:a.name.toUpperCase(),status:'PHONE-MANAGED CONNECTION',experience:a.id==='youtube'&&youtubeManaged?'connect-app':MEDIA_APPS.find(old=>old.id===a.id)?.experience||'connect-app',revision:a.revision,tools:a.tools,viewers:a.viewers}))];
       const changed=mediaApps.filter(a=>(a.id!=='youtube'||youtubeManaged)&&(!next.some(n=>n.id===a.id)||next.find(n=>n.id===a.id).revision!==a.revision)).map(a=>a.id);
       invalidateApplications(changed);mediaApps=next;
-      if(changed.includes(state.mediaAppId))state={...state,screen:'media-apps',mediaAppId:'',launch:'',mediaBackFocused:false};
+      if(!locked&&changed.includes(state.mediaAppId))state={...state,screen:'media-apps',mediaAppId:'',launch:'',mediaBackFocused:false};
       state={...state,mediaSelected:Math.max(0,next.findIndex(a=>a.id===selected))};return locked?snapshot():commit();
     };
     const leaveConnect=destination=>{if(state.screen==='connect-app'&&['media','menu'].includes(destination))state={...state,screen:destination==='media'?'media-apps':'menu',mediaBackFocused:false,launch:''};return commit();};
@@ -1468,8 +1468,20 @@
         if(connectView.app===id){connectView.generation++;connectView.pendingMedia?.close?.();connectView.pendingMedia=null;connectView.universal?.dispose?.();Object.assign(connectView,{app:'',result:null,busy:false,status:'',youtubeHistory:[],youtubeIndex:-1,youtubeQuery:''});}
       }
     };
+    // Only a view using managed data needs the catalog. Keep revocation
+    // refreshes while app content or connected chat results are resident.
+    let catalogSync, catalogActive=false;
+    const updateCatalogInterest=screen=>{
+      if(!catalogSync)return;
+      const next=chatReadApps.size>0||!['welcome','menu','detail'].includes(screen);
+      if(next===catalogActive)return;
+      catalogActive=next;
+      if(next)void catalogSync.check();
+      else catalogSync.clear(true)
+    };
     const render = (state) => {
       if(!sessionReady())return;
+      updateCatalogInterest(state.screen);
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube'||state.screen==='connect-app'&&state.mediaAppId==='youtube');
       outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather' || state.screen==='connect-app'&&state.mediaAppId!=='youtube');
       outlet.classList?.toggle('weather-mode',state.screen==='weather');
@@ -1942,8 +1954,12 @@
     };
     hud = createHud({ render,managed,youtubeManaged:authConfig.youtubeManagement===true,invalidateApplications });
     if(managed){
-      const sync=globalThis.JarvisAppManagement.createSynchronizer({load:appClient.catalog,isUnlocked:()=>document.body?.dataset?.jarvisSession==='authenticated',isActive:()=>document.visibilityState!=='hidden',onCatalog:(data,options)=>hud.setApplications(data,options)});
-      document.addEventListener('jarvis-session-locked',()=>sync.clear(true));document.addEventListener('jarvis-session-unlocked',()=>void sync.check());document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')void sync.check();});globalThis.addEventListener?.('focus',()=>void sync.check());sync.start();
+      const sync=catalogSync=globalThis.JarvisAppManagement.createSynchronizer({
+        load:appClient.catalog,isUnlocked:()=>sessionReady()&&document.body?.dataset?.jarvisSession==='authenticated',
+        isActive:()=>catalogActive&&document.visibilityState!=='hidden',
+        onCatalog:(data,options)=>hud.setApplications(data,options)
+      });
+      document.addEventListener('jarvis-session-locked',()=>{catalogActive=false;sync.clear(true)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')void sync.check();});globalThis.addEventListener?.('focus',()=>void sync.check());sync.start();
     }
     document.addEventListener?.('jarvis-session-unlocked', () => { if (!visualScope || !visualScope.active) visualScope = newVisualScope(); render(hud.snapshot()); });
     document.addEventListener?.('jarvis-session-locked', () => {
