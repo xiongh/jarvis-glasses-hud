@@ -437,10 +437,12 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         if(firstUse&&!(firstUse.requested===true&&typeof firstUse.recheck==='function'&&firstUse.topLevel===true&&firstUse.fresh?.()===true))
           throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
         if(!prompt)active.permission.addEventListener('change',active.recheck);
+        firstUse?.stage?.('GUM');
         const stream=await mediaDevices.getUserMedia({video:firstUse?true:{width:{ideal:640},height:{ideal:480}},audio:false});
         if(!live()){release(stream);throw Error('VISION_CAPTURE_CANCELLED');}
         active.stream=stream;
         if(firstUse){
+          firstUse?.stage?.('PERM');
           active.permission=await permitted();
           if(!live())throw Error('VISION_CAPTURE_CANCELLED');
           if(active.permission?.state==='denied')throw Error('VISION_CAMERA_PERMISSION_REQUIRED');
@@ -455,6 +457,7 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
           active.permission=status;
           status.addEventListener('change',active.recheck);
         }
+        firstUse?.stage?.('TRACK');
         if(!current()||stream.getTracks().length!==1||stream.getAudioTracks?.().length||stream.getVideoTracks().length!==1)
           throw Error('VISION_CAPTURE_CANCELLED');
         active.track=stream.getVideoTracks()[0];
@@ -462,12 +465,14 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
         active.track.addEventListener('ended',active.recheck);
         active.track.addEventListener('mute',active.recheck);
         if(!current()||firstUse&&(!await firstUse.recheck()||!current()))throw Error('VISION_CAPTURE_CANCELLED');
+        firstUse?.stage?.('PLAY');
         const video=active.video=makeVideo();
         video.muted=true;
         video.playsInline=true;
         video.srcObject=stream;
         await video.play();
         if(!current())throw Error('VISION_CAPTURE_CANCELLED');
+        firstUse?.stage?.('FOCUS');
         if(workingBytes>3*1024*1024)throw Error('VISION_CAPTURE_BUDGET');
         const canvas=makeCanvas(), probe=makeCanvas(),detail=makeCanvas();
         detail.width=W;detail.height=H;
@@ -684,12 +689,15 @@ function mountLocalCheck(doc){
    const attempt=++attempts;
    if(!allowed()){invalidate('Access expired. Wait for permission.');return}
    if(typeof navigator.mediaDevices?.getUserMedia!=='function'){
-     note.textContent='Camera API unavailable. Check Developer Mode.';return
+     note.textContent='CAM-API Camera API unavailable.';return
    }
    const a=active=new AbortController(),current=()=>a===active&&allowed();
-   start.disabled=true;stop.focus();note.textContent="Requesting camera...";
+   let stage='START';
    try{
-     const capture=await camera.start({requested:true,topLevel:true,fresh:current,recheck:current});
+     // Request directly from the wearer action, before moving focus.
+     const opening=camera.start({requested:true,topLevel:true,fresh:current,recheck:current,stage:s=>{stage=s}});
+     start.disabled=true;stop.focus();note.textContent="Requesting camera...";
+     const capture=await opening;
      if(!current()){if(active===a)invalidate();return}
      note.textContent='Camera on. Hold still.';
      let used=false;
@@ -698,9 +706,24 @@ function mountLocalCheck(doc){
        refresh:current,notify:(state,hint)=>{if(current())note.textContent=state==='captured'?'Focus captured. Move slightly.':hint||'Camera on. Hold still.'},
        finish:msg=>{if(current())end(msg.endsWith('Camera off.')?msg:msg+' Camera off.')}});
    }catch(err){
-     if(a===active)end(({NotFoundError:'Camera unavailable. Check Developer Mode and app access.',NotAllowedError:'Permission denied. Check app permissions.',NotReadableError:'Camera busy. End other calls or capture.',OverconstrainedError:'Camera mode unavailable.',SecurityError:'Camera blocked by device policy.',AbortError:'Camera request interrupted.'})[err?.name]||
-       (err?.message==='VISION_CAPTURE_BUSY'?'Previous request pending. Finish it first.':err?.message==='VISION_CAMERA_PERMISSION_REQUIRED'?'Camera permission unconfirmed. Check app permissions.':'Camera could not start. Check app access.'))
-     else if(!active&&!disabled&&attempt===attempts&&visible()&&['NotFoundError','NotAllowedError','NotReadableError'].includes(err?.name))note.textContent=err.name==='NotAllowedError'?'Permission denied. Camera off.':err.name==='NotFoundError'?'Camera unavailable. Check Developer Mode.':'Camera busy. End other capture.';
+     // Only display fixed local codes. Never echo browser messages or device details.
+     const reason=new Map([
+       ['NotFoundError','404 Camera unavailable. Check Developer Mode.'],
+       ['NotAllowedError','403 Permission denied. Check app permissions.'],
+       ['NotReadableError','BUSY Camera busy. End other capture.'],
+       ['OverconstrainedError','MODE Camera mode unavailable.'],
+       ['SecurityError','POLICY Camera blocked by device policy.'],
+       ['AbortError','ABORT Camera request interrupted.'],
+       ['InvalidStateError','STATE Reopen Vision in the foreground.'],
+       ['TypeError','TYPE Camera request unsupported.'],
+       ['NotSupportedError','UNSUPPORTED Camera not supported.']
+     ]).get(err?.name);
+     const message=stage+'-'+(reason||(
+       err?.message==='VISION_CAPTURE_BUSY'?'WAIT Finish the pending request.':
+       err?.message==='VISION_CAMERA_PERMISSION_REQUIRED'?'CHECK Camera permission unconfirmed.':
+       'OFF Camera could not start.'));
+     if(a===active)end(message);
+     else if(reason&&!active&&!disabled&&attempt===attempts&&visible())note.textContent=message;
    }
  };
  start.onclick=activate;
