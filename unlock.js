@@ -378,13 +378,55 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
     }
   }
 
+  // Keep only coarse, quantized tile statistics between successful observations.
+  // Never keep a frame, image URL, canvas or pixel buffer in the session reference.
+  function sceneKey(key,rgba,blue){
+    const out=new Uint8Array(256);
+    for(let y=0,k=0;y<H;y+=15)for(let x=0;x<W;x+=20){
+      let sum=0,square=0,red=0,cool=0;
+      for(let j=y;j<y+15;j++)for(let i=j*W+x,end=i+20;i<end;i++){
+        const v=key[i+64],g=rgba[4*i+1];
+        sum+=v;square+=v*v;red+=rgba[4*i+2-blue]-g;cool+=rgba[4*i+blue]-g
+      }
+      const mean=sum/300;
+      out[k++]=Math.round(mean/4);out[k++]=Math.round(Math.sqrt(Math.max(0,square/300-mean*mean))/4);
+      out[k++]=64+Math.round(red/1200);out[k++]=64+Math.round(cool/1200)
+    }
+    return out
+  }
+  function sceneDelta(ref,next){
+    if(!ref)return 'initial';
+    const shifts=[];
+    for(let i=0;i<256;i+=4)shifts.push(next[i]-ref[i]);
+    shifts.sort((a,b)=>a-b);
+    const bias=shifts[32];
+    let changed=0,adjacent=false,mask=0;
+    for(let i=0;i<256;i+=4){
+      const light=Math.abs(next[i]-ref[i]-bias),texture=Math.abs(next[i+1]-ref[i+1]);
+      const color=Math.max(Math.abs(next[i+2]-ref[i+2]),Math.abs(next[i+3]-ref[i+3]));
+      const strong=light>=8||texture>=7||color>=9;
+      if(strong||light+texture>=9||color>=6)changed++;
+      if(strong&&((i%32&&mask&1)||mask&128))adjacent=true;
+      mask=((mask<<1)|Number(strong))&255
+    }
+    if(adjacent||changed>=6)return 'changed';
+    return Math.abs(bias)>=5?'illumination':'stable'
+  }
+
   // One focused snapshot and optional short, feature-only change check. The callback receives status only.
-  function observeLocal({capture,objective,signal,current,budget,refresh,notify,finish,pressure,manual=false,diagnose}){
+  function observeLocal({capture,objective,signal,current,budget,refresh,notify,finish,pressure,manual=false,diagnose,reference}){
     const plan={...strategy(objective),adaptive:true,local:true,manual};
     const compare=plan.compare||plan.intent==='monitoring';
-    let ended=false,count=0,loop,timer,change=null;
+    let ended=false,count=0,loop,timer,selected,transition;
+    const label=kind=>kind==='initial'?'Reference set.':kind==='illumination'?'Possible lighting change.':
+      kind==='changed'?'Scene changed.':'No clear change.';
+    function complete(key,kind){
+      if(!valid()||!key)return fail();
+      reference?.save(key);
+      done((manual?'Snapshot captured':'Focus captured')+'\n'+label(kind)+' Camera off.',true)
+    }
     const valid=()=>!ended&&!signal.aborted&&current()===true&&capture.active();
-    const close=()=>{ended=true;clearTimeout(timer);clearTimeout(monitor?.id);loop?.stop();capture.resetFilter();signal.removeEventListener('abort',close)};
+    const close=()=>{ended=true;clearTimeout(timer);clearTimeout(monitor?.id);loop?.stop();selected?.fill(0);transition?.key.fill(0);plan.observed?.fill(0);capture.resetFilter();signal.removeEventListener('abort',close)};
     const done=(note,ok=false)=>{if(ended)return;const report=!signal.aborted&&current()===true;close();if(report)finish(note,ok)};
     const reasons={light:'DIM Add light.',black:'BLACK Check lens.',blank:'FLAT Blank view.',
       visibility:'DETAIL Move closer.',glare:'Glare. Change angle.',motion:'MOV Hold steady.',
@@ -423,28 +465,35 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
       if(count){
         await capture.sample({filter:true,plan,watch:true,maySend:false});
         if(!valid())return fail();
-        const kind=capture.classification();
-        if(kind==='initial')return fail();
-        if(['global','regional','illumination'].includes(kind))change=kind;
-        if(!change||kind!=='stable')return;
-        clearTimeout(timer);capture.resetFilter();
-        timer=setTimeout(fail,3000);
+        const now=performance.now(),next=plan.observed;
+        if(!next)return;
+        const kind=sceneDelta(selected,next);
+        // Compare to the fixed focused view. A transient movement, stale
+        // sample or exposure adjustment alone cannot announce a new scene.
+        if(kind==='stable'||plan.unusable){transition=null;return}
+        if(!transition||now-transition.last>350||kind!==transition.kind||
+           sceneDelta(transition.key,next)!=='stable'){
+          transition={key:next,kind,first:now,last:now};return
+        }
+        transition.last=now;
+        if(now-transition.first<220)return;
         if(await refresh()!==true||!valid())return fail();
-        return done(change==='illumination'?'Focus captured\nPossible lighting change.':'Focus captured\nCamera or view changed.',true)
+        return complete(next,kind)
       }
       if(!budget.canSampleVision())return;
       const item=await capture.sample({filter:true,plan,notify:(state,hint)=>{if(valid()&&state!=='captured')notify(state,hint)}});
       if(!valid())return;
       if(!item){if(plan.frames===1)report();return}
-      item.discard();report();
+      selected=item.scene;item.discard();report();
+      const result=sceneDelta(reference?.get(),selected);
       if(manual){
         if(!budget.chargePrivateSample()||await refresh()!==true||!valid())return fail();
-        return done('Snapshot captured\nCamera off.',true)
+        return complete(selected,result)
       }
       if(compare){
         if(!budget.chargePrivateSample())return fail();
         count++;clearTimeout(timer);
-        timer=setTimeout(()=>done('Focus captured\nNo clear change. Camera off.'),1800);
+        timer=setTimeout(()=>complete(selected,result),1800);
         notify('captured','Clear view. Checking for change.');return
       }
       if(!budget.chargePrivateSample())return fail();
@@ -630,14 +679,14 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
             }
             if(!watch&&!contextHistory)context.drawImage(video,0,0,width,height)
           }
-          const accepted=(frame,reused=false,at=performance.now())=>{
+          const accepted=(frame,reused=false,at=performance.now(),scene)=>{
             let consumed=false;
             const finish=discard=>{
               if(consumed||!live())return;
               consumed=true;
               if(discard)gate.discard(scratch);else gate.sent(reused?null:frame,scratch);
             };
-            return {frame,at,commit:()=>finish(false),discard:()=>finish(true)};
+            return {frame,at,scene,commit:()=>finish(false),discard:()=>finish(true)};
           };
           let key,decision,keep;
           if(filter){
@@ -675,7 +724,13 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
               if(!eviction)eviction=setTimeout(expire,2000);
               lastType=contextHistory.observe(key,seenAt);
             }
-            if(watch){focus?.drop();return null}
+            if(watch){
+              if(plan?.local){
+                plan.unusable=!!quality(key,false,true).reason;
+                plan.observed=sceneKey(key,fine,blue)
+              }
+              focus?.drop();return null
+            }
             if(contextHistory&&plan?.local){
               const now=performance.now();
               if(now-checkedAt<85)return null;
@@ -696,11 +751,13 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
               keep=focus.consider(key,decision,now);
               if(!keep){
                 const item=focus.take(now);
-                return item?accepted(item.frame,false,item.at):null
+                return item?accepted(item.frame,false,item.at,item.scene):null
               }
             }else if(!plan?.manual&&(!maySend||decision==='unstable'||decision==='unchanged'))return null;
+            if(plan?.local&&keep)keep.scene=sceneKey(key,fine,blue);
             if(decision==='confirm')return accepted(gate.buffered(),true);
           }
+
           if(contextHistory){canvas.width=width;canvas.height=height;context.drawImage(video,0,0,width,height)}
           else if(!plan)context.drawImage(video,0,0,width,height);
           const gray=format==='gray3';
@@ -723,12 +780,12 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
             if(plan?.local)plan.reason='encode';
             return null
           }
-          if(plan?.manual)return accepted(frame,false,keep.at);
+          if(plan?.manual)return accepted(frame,false,keep.at,keep.scene);
           if(plan){
             focus.save(keep,frame);
             clearTimeout(expiry);expiry=setTimeout(()=>focus?.drop(),900);
             const item=focus.take(performance.now());
-            return item?accepted(item.frame,false,item.at):null
+            return item?accepted(item.frame,false,item.at,item.scene):null
           }
           return filter?accepted(frame):frame;
           }finally{if(plan&&!watch&&canvas.width)canvas.width=0;busy=false;}
@@ -762,13 +819,22 @@ function mountLocalCheck(doc){
  panel.style.cssText='display:flex;flex-direction:column;gap:5px;align-items:center;text-align:center;padding:10px;justify-content:center;height:100dvh;font-size:18px';
  for(const b of controls)b.style.cssText='position:static;display:block;min-height:44px;min-width:210px;font-size:18px';
  let attempts=0,active,lease,alarm,warning=false,disabled=false,epoch=0,serial=0,pinned;
- // Spend at most three earlier renewal slots per minute. Even with all
- // three, thirty normal renewal intervals still span over sixty seconds.
- let lastCheck=-Infinity,early=[],onCapture,onAccess,intent,requested=false;
+ let previous;
+ const reference={
+   get:()=>previous,
+   save:key=>{previous?.fill(0);previous=key.slice()},
+   clear:()=>{previous?.fill(0);previous=undefined}
+ };
+ // Renew early only while capturing. Respect the existing 30/minute
+ // continuation lane even across successive captures and short leases.
+ let lastCheck=-Infinity,renewals=[],onCapture,onAccess,intent,requested=false;
  function nextCheck(){
    const now=performance.now();
-   early=early.filter(t=>now-t<60000);
-   return Math.max(1,(active&&early.length<3?1500:2100)-(now-lastCheck))
+   renewals=renewals.filter(t=>now-t<60000);
+   if(!active||!lease)return 2100;
+   const left=Math.min(lease.until-now,lease.wall-Date.now());
+   const delay=Math.min(1200-(now-lastCheck),left-1600);
+   return Math.max(1,delay,renewals.length>=30?renewals[0]+60000-now:0)
  }
  let renewal,phase='',frozen=false,restrictedUntil=0;
  const running=()=>!frozen&&!disabled&&visible();
@@ -787,9 +853,14 @@ function mountLocalCheck(doc){
  function begin(){
    // Phone status checks never request camera access merely for navigation.
    if(!requested&&!active)return null;
+   if(active&&!allowed()){invalidate('AUTH-TIME '+active.phase+'. Camera off.');return null}
    requested=false;
    const now=performance.now();
-   if(allowed()&&now-lastCheck<2000)early.push(now);
+   if(allowed()){
+     renewals=renewals.filter(t=>now-t<60000);
+     if(renewals.length>=30){invalidate('AUTH-RATE Wait for access.');return null}
+     renewals.push(now)
+   }
    lastCheck=now;
    if(!allowed()){phase='Checking camera access...';render()}
    return {epoch,intent,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),renewal:allowed()?renewal:undefined}
@@ -805,6 +876,7 @@ function mountLocalCheck(doc){
 
  }
  function invalidate(reason){
+   reference.clear();
    if(intent)note.textContent='Camera off.';
    epoch++;clearTimeout(alarm);lease=null;renewal=undefined;
    intent=null;requested=false;busy(false);
@@ -826,7 +898,7 @@ function mountLocalCheck(doc){
       title.hidden=true;panel.insertBefore?.(preview,info);
       return preview
     },makeCanvas:()=>doc.createElement('canvas'),
-    isAuthorized:()=>!!active&&allowed(),onLost:message=>end(message+' Camera off.')});
+    isAuthorized:()=>!!active&&allowed(),onLost:message=>{reference.clear();end(message+' Camera off.')}});
  function accept(result,t,w,request){
    if(request.epoch!==epoch||request.id!==serial)return 'superseded';
    const p=result.localCamera;
@@ -840,7 +912,7 @@ function mountLocalCheck(doc){
       !/^[a-f0-9]{64}$/.test(p.binding)||!Number.isSafeInteger(p.until)||!Number.isSafeInteger(p.issued)||
       p.until>result.expiresAt*1000||p.until<=p.issued||p.until-p.issued>3000||
       !/^[0-9a-f]{64}$/.test(p.renewal)||(pinned&&pinned!==p.binding))return invalidate('AUTH-INVALID Camera off.');
-   if(active&&!allowed())end('AUTH-TIME Access expired. Start again.');
+   if(active&&!allowed())return invalidate('AUTH-TIME '+active.phase+'. Camera off.');
    pinned=p.binding;renewal={at:p.issued,proof:p.renewal};
    const span=Math.min(p.until-w,p.until-p.issued,result.expiresAt*1000-w);
    lease={binding:p.binding,until:t+span,wall:w+span};
@@ -851,7 +923,7 @@ function mountLocalCheck(doc){
      if(lease!==issuedLease)return;
      const left=Math.min(lease.until-performance.now(),lease.wall-Date.now());
      if(left>0){alarm=setTimeout(expire,Math.ceil(left));return}
-     if(active||!visible()||disabled||span<1000)return invalidate('AUTH-TIME Camera off.');
+     if(active||!visible()||disabled||span<1000)return invalidate('AUTH-TIME '+(active?.phase||'access')+'. Camera off.');
      lease=null;renewal=undefined;
      idle(epoch)
    };
@@ -868,7 +940,7 @@ function mountLocalCheck(doc){
  function emergency(){disabled=true;invalidate();if(visible())lock.click()}
  const activate=async (e,single=false)=>{
    if(!e.isTrusted||active||intent||!running()||start.disabled||Date.now()<restrictedUntil)return;
-   if(allowed()&&Math.min(lease.until-performance.now(),lease.wall-Date.now())>1500)
+   if(allowed()&&Math.min(lease.until-performance.now(),lease.wall-Date.now())>1800)
      return capture(single);
    // Keep the chosen action in this foreground session only. Never queue a retry.
    intent={single,at:performance.now(),wall:Date.now()};
@@ -883,7 +955,7 @@ function mountLocalCheck(doc){
      busy(false);note.textContent='CAM-API Camera API unavailable.';return
    }
    const a=active=new AbortController(),current=()=>a===active&&allowed();
-   let stage='START';
+   let stage='START';a.phase='startup';
    try{
      // Only a trusted selection can reach this point with current authorization.
      const opening=camera.start({requested:true,topLevel:true,fresh:current,recheck:current,stage:s=>{stage=s}});
@@ -893,14 +965,16 @@ function mountLocalCheck(doc){
      const capture=await opening;
      if(!current()){if(active===a)invalidate();return}
      if(doc.activeElement===doc.body)stop.focus();
+     a.phase=single?'snapshot':'focus';
      const guidance=single?'Camera on. Taking snapshot.':'Camera on. Intelligent Focus. Hold still.';
      note.textContent=guidance;
      let used=false;
-     JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,manual:single,
+     JarvisVisionCapture.observeLocal({capture,objective:'compare',signal:a.signal,current,manual:single,reference,
        diagnose:text=>{if(current())info.textContent=text},
        budget:{privateRemaining:()=>used?3:4,canSampleVision:()=>!used,chargePrivateSample:()=>!used&&(used=true)},
        refresh:current,notify:(state,hint)=>{
          if(!current())return;
+         if(state==='captured')a.phase='comparison';
          note.textContent=state==='captured'?'Focus captured\nChecking for change.':hint||guidance;
          // The comparison ends in 1.8 s. Skip a redundant renewal only when
          // both clocks leave a safe margin. The expiry alarm is never moved.
@@ -908,7 +982,8 @@ function mountLocalCheck(doc){
        },
        finish:msg=>{if(current())end(msg.endsWith('Camera off.')?msg:msg+' Camera off.')}});
    }catch(err){
-     if(active===a&&!allowed())return invalidate('AUTH-TIME Camera off.');
+     if(active===a)reference.clear();
+     if(active===a&&!allowed())return invalidate('AUTH-TIME '+a.phase+'. Camera off.');
      // Only display fixed local codes. Never echo browser messages or device details.
      const reason=new Map([
        ['NotFoundError','404 Camera unavailable. Check Developer Mode.'],
@@ -980,18 +1055,41 @@ function mountLocalCheck(doc){
       diagnostics.textContent = `STAGING AUTH DIAGNOSTICS · BUILD ${diagnosticState.build} · UNLOCK ${diagnosticState.unlock} · COOKIE ${diagnosticState.cookie} · RESTORE ${diagnosticState.restore} · LOCK ${diagnosticState.lock} · LOGOUT ${diagnosticState.logout}`;
     };
     const diagnose = (changes) => { Object.assign(diagnosticState, changes); report(); };
-    const setChecking = (message = 'Checking your secure JARVIS session…') => { unlocked = false; lock.hidden = false; app.inert = true; documentObject.body.dataset.jarvisSession = 'checking_session'; code.hidden = true; if (title) title.textContent = 'CHECKING SESSION'; say(message); };
+    let suspended=false,resumeSession=false,forceLogin=false;
+    const currentSession=()=>unlocked&&!suspended&&!documentObject.hidden&&now()<expiry;
+    if(windowObject===globalThis)Object.defineProperty(windowObject,'m23SessionActive',{value:currentSession});
+    const silence=()=>{
+      try{windowObject.speechSynthesis?.cancel()}catch{}
+      for(const media of documentObject.querySelectorAll?.('video,audio')||[]){
+        try{media.pause()}catch{}
+        for(const track of media.srcObject?.getTracks?.()||[])try{track.stop()}catch{}
+        try{media.srcObject=null}catch{}
+      }
+      for(const dialog of documentObject.querySelectorAll?.('dialog[open]')||[])dialog.close?.();
+      const diagnosticsPanel=documentObject.getElementById('hud-input-diagnostics');
+      if(diagnosticsPanel)diagnosticsPanel.hidden=true
+    };
+    const setChecking = (message = 'Checking your secure JARVIS session…') => { unlocked = false; lock.hidden = false; app.inert = true; app.hidden=true; documentObject.body.dataset.jarvisSession = 'checking_session'; code.hidden = true; if (title) title.textContent = 'CHECKING SESSION'; say(message); };
     const stopSessionWatch = () => { local?.invalidate(); sessionGeneration += 1; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = null; };
-    const setLocked = (message) => { const wasUnlocked = unlocked; stopSessionWatch(); unlocked = false; expiry = 0; if (expiryTimer !== null) clearTimer(expiryTimer); expiryTimer = null; lock.hidden = false; app.inert = true; documentObject.body.dataset.jarvisSession = 'locked'; code.hidden = true; if (title) title.textContent = 'LOCKED'; if (message) say(message); retry?.focus?.(); if (wasUnlocked) documentObject.dispatchEvent(new windowObject.Event('jarvis-session-locked')); };
+    const setLocked = (message) => { const wasUnlocked = unlocked; stopSessionWatch(); unlocked = false; expiry = 0; if (expiryTimer !== null) clearTimer(expiryTimer); expiryTimer = null; lock.hidden = false; app.inert = true; app.hidden=true; documentObject.body.dataset.jarvisSession = 'locked'; code.hidden = true; code.textContent='';silence();if (title) title.textContent = 'LOCKED'; if (message) say(message); retry?.focus?.(); if (wasUnlocked) documentObject.dispatchEvent(new windowObject.Event('jarvis-session-locked')); };
     const scheduleSessionWatch = (run, delay = SESSION_WATCH_INTERVAL_MS) => { if (run !== sessionGeneration || !unlocked || (local&&!local.running())) return; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = setTimer(() => { sessionTimer = null; void verifySession(run); }, delay); };
-    let checking=false;
+    const armExpiry=seconds=>{
+      const deadline=seconds*1000;
+      if(!Number.isSafeInteger(seconds)||!Number.isSafeInteger(deadline)||deadline<=now())throw Error('Session expired.');
+      if(expiryTimer!==null)clearTimer(expiryTimer);
+      expiry=deadline;
+      expiryTimer=setTimer(()=>{if(unlocked&&expiry===deadline){stop();setLocked('Your JARVIS session expired. Approve again with your iPhone.')}},deadline-now())
+    };
+    let checking=false,watchRun;
     const verifySession = async (run = sessionGeneration) => {
       if (run !== sessionGeneration || !unlocked || !worker) return;
-      if(local&&(!local.running()||checking))return;
-      if(local)checking=true;
-      const t=performance.now(),w=now(),ticket=local?.ticket(),requestId=local&&!local.delay()?local.begin():null; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', requestId?{cameraNonce:requestId.nonce,b:local.build,renew:requestId.renewal}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; if(!requestId)local?.idle(ticket); const superseded=requestId&&local.accept(result,t,w,requestId)==='superseded';
-        scheduleSessionWatch(run,local?.requested()?1:local&&ticket!==local.ticket()?120:local?.needsLease()||superseded?local.nextCheck():SESSION_WATCH_INTERVAL_MS); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'AUTH-RATE Wait for access.':'AUTH-NET Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
-      finally { if(local)checking=false; }
+      if(suspended||documentObject.hidden||(local&&!local.running())||watchRun===run)return;
+      if(!currentSession()){stop();setLocked('Your JARVIS session expired.');return}
+      watchRun=run;checking=true;
+      const t=performance.now(),w=now(),ticket=local?.ticket(),requestId=local&&!local.delay()?local.begin():null; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', requestId?{cameraNonce:requestId.nonce,b:local.build,renew:requestId.renewal}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if(result.authorized!==true||!currentSession())throw Error('Session validation was invalid.');
+        armExpiry(result.expiresAt); if(!requestId)local?.idle(ticket); const superseded=requestId&&local.accept(result,t,w,requestId)==='superseded';
+        scheduleSessionWatch(run,local?.requested()?1:local&&ticket!==local.ticket()?120:local?.needsLease()||superseded?local.nextCheck():5500); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'AUTH-RATE Wait for access.':'AUTH-NET Camera off.'); stop();setLocked(error?.status===401||error?.status===403?'Your phone session ended. Unlock again with your iPhone.':'Session unverified. Unlock again with your iPhone.'); }
+      finally { if(watchRun===run){watchRun=undefined;checking=false} }
     };
     if(local){
       local.whenStarting((covered,idleAge)=>{
@@ -1005,7 +1103,13 @@ function mountLocalCheck(doc){
       documentObject.addEventListener('resume',resume);
     }
     const startSessionWatch = () => { stopSessionWatch(); scheduleSessionWatch(sessionGeneration, local ? 0 : SESSION_WATCH_INTERVAL_MS); };
-    const unlock = (expiresAt) => { if (expiryTimer !== null) clearTimer(expiryTimer); unlocked = true; expiry = expiresAt * 1000; lock.hidden = true; app.inert = false; documentObject.body.dataset.jarvisSession = 'authenticated'; documentObject.dispatchEvent(new windowObject.Event('jarvis-session-unlocked')); expiryTimer = setTimer(() => { if (unlocked) setLocked('Your JARVIS session expired. Approve again on your iPhone.'); }, Math.max(0, expiry - now())); startSessionWatch(); };
+    const unlock = expiresAt => {
+      if(suspended||documentObject.hidden)throw Error('Return to JARVIS to unlock.');
+      armExpiry(expiresAt);
+      forceLogin=false;unlocked=true;lock.hidden=true;app.inert=false;app.hidden=false;
+      documentObject.body.dataset.jarvisSession='authenticated';
+      documentObject.dispatchEvent(new windowObject.Event('jarvis-session-unlocked'));startSessionWatch()
+    };
     const stop = () => { generation++; if (timer !== null) clearTimer(timer); timer = null; busy = false; pollDelay = POLL_INTERVAL_MS; };
     const schedulePoll = (id, secret, run, delay = POLL_INTERVAL_MS) => {
       if (run !== generation || unlocked) return;
@@ -1075,26 +1179,29 @@ function mountLocalCheck(doc){
       } catch (error) { if (run === generation) { busy = false; retry.disabled = false; say(error?.message || 'Could not start a phone approval request.'); } return false; }
     };
     const restore = async () => {
-      if (restoreInFlight) return restoreInFlight;
+      if(restoreInFlight)return restoreInFlight;
+      if(forceLogin||suspended||documentObject.hidden)return false;
+      const run=generation;
       setChecking();
       restoreInFlight = (async () => {
       if (!worker) { diagnose({ restore: 'not-configured' }); setLocked('Session check could not run. Unlock again with your iPhone.'); return false; }
       try {
         diagnose({ restore: 'requested' });
         const result = await request(fetchImpl, worker, '/v1/hud/session/restore', {}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'restore' } });
+        if(run!==generation||suspended||documentObject.hidden)return true;
         if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt) || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(result.assertion || '') || !Number.isSafeInteger(result.assertionExpiresAt)) throw new Error('Session restoration was invalid.');
         diagnose({ restore: result.session === 'restored' ? 'restored' : 'response-missing-marker' });
         unlock(result.expiresAt);
         windowObject.dispatchEvent?.(new CustomEvent('jarvis-glasses-assertion', { detail: { assertion: result.assertion, expiresAt: result.assertionExpiresAt * 1000 } }));
         return true;
-      } catch (error) { diagnose({ restore: error?.status === 401 ? 'rejected' : 'unavailable' }); setLocked(error?.status === 401 ? 'Your JARVIS session is locked. Unlock again with your iPhone.' : 'Session check could not reach JARVIS. Unlock again with your iPhone.'); return false; }
+      } catch (error) { if(run!==generation)return true;diagnose({ restore: error?.status === 401 ? 'rejected' : 'unavailable' }); setLocked(error?.status === 401 ? 'Your JARVIS session is locked. Unlock again with your iPhone.' : 'Session check could not reach JARVIS. Unlock again with your iPhone.'); return false; }
       })().finally(() => { startupSessionPending = false; restoreInFlight = null; });
       return restoreInFlight;
     };
     const lockNow = async () => { local?.invalidate();
       if (manualLock?.disabled) return false;
       if (!worker) { diagnose({ lock: 'executed', logout: 'not-configured' }); stop(); setLocked('JARVIS locked locally. Server logout is not configured; do not continue authorized work.'); return false; }
-      if(local){stop();setLocked("Locked locally. Server confirmation pending.")} manualLock && (manualLock.disabled = true); diagnose({ lock: 'executed', logout: 'requested' });
+      forceLogin=true;resumeSession=false;stop();setLocked('Locked locally. Server confirmation pending.'); manualLock && (manualLock.disabled = true); diagnose({ lock: 'executed', logout: 'requested' });
       try {
         const result = await request(fetchImpl, worker, '/v1/logout', {}, { credentials: 'include', headers: { 'X-Jarvis-HUD': 'lock' } });
         if (result.loggedOut !== true) throw new Error('JARVIS could not confirm server logout.');
@@ -1111,7 +1218,7 @@ function mountLocalCheck(doc){
       if (!navigatorObject.credentials?.get || !windowObject.PublicKeyCredential) { say('This browser does not support passkeys. Use current Safari on your iPhone.'); return; }
       // See start(): navigator.onLine is not reliable in every glasses Web
       // App runtime, so let the authenticated Worker request decide.
-      faceId.disabled = true;
+      stop();const run=generation;faceId.disabled = true;
       try {
         // This endpoint creates a fresh, single-use transaction. It never
         // accepts an owner bearer session as a substitute for this assertion.
@@ -1120,19 +1227,22 @@ function mountLocalCheck(doc){
         if (!/^[A-Za-z0-9_-]{24}$/.test(pending.transactionId || '') || !/^[a-f0-9]{64}$/.test(pending.challengeId || '') || pending.options?.userVerification !== 'required') throw new Error('JARVIS returned an invalid Face ID challenge.');
         say('Complete the Face ID or passkey prompt…');
         const credential = await navigatorObject.credentials.get({ publicKey: toPublicKey(pending.options) });
+        if(run!==generation)return;
         if (!credential) throw new Error('Face ID or passkey authentication was canceled.');
         say('Verifying the signed assertion…');
         diagnose({ unlock: 'direct-face-id', cookie: 'issuance-requested' });
         const result = await request(fetchImpl, worker, '/v1/hud/unlock/verify', { transactionId: pending.transactionId, challengeId: pending.challengeId, response: serializeAssertion(credential) }, { credentials: 'include' });
+        if(run!==generation)return;
         if (result.authorized !== true || result.transactionId !== pending.transactionId) throw new Error('JARVIS did not authorize this HUD unlock transaction.');
         diagnose({ cookie: result.session === 'issued' ? 'issued' : 'response-missing-marker', restore: 'not-needed' });
         stop();
-        unlock(Number.isSafeInteger(result.expiresAt) ? result.expiresAt : Math.floor(now() / 1000) + 1800);
+        unlock(result.expiresAt);
         if (typeof result.assertion === 'string' && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(result.assertion) && Number.isSafeInteger(result.assertionExpiresAt)) {
           windowObject.dispatchEvent?.(new windowObject.CustomEvent('jarvis-glasses-assertion', { detail: { assertion: result.assertion, expiresAt: result.assertionExpiresAt * 1000 } }));
         }
         say('Unlocked with Face ID.');
       } catch (error) {
+        if(run!==generation)return;
         const canceled = error?.name === 'NotAllowedError';
         setLocked(canceled ? 'Face ID or passkey authentication was canceled. Try again when ready.' : error?.message || 'Could not unlock with Face ID. Try again.');
       } finally { faceId.disabled = false; }
@@ -1164,17 +1274,33 @@ function mountLocalCheck(doc){
       }
       event.preventDefault(); event.stopImmediatePropagation();
     }, true);
+    const suspend=()=>{
+      if(suspended)return;
+      resumeSession=unlocked||startupSessionPending||!!restoreInFlight;
+      suspended=true;stop();setLocked('JARVIS is locked.');
+    };
+    const resume=()=>{
+      if(!suspended||documentObject.hidden)return;
+      suspended=false;
+      if(resumeSession&&!forceLogin){
+        resumeSession=false;
+        void Promise.resolve(restoreInFlight).then(()=>{if(!suspended&&!forceLogin&&!unlocked)void restore()})
+      }else if(!forceLogin&&!unlocked&&!busy)void start()
+    };
+    windowObject.addEventListener?.('pagehide',suspend);
+    windowObject.addEventListener?.('pageshow',e=>{if(e.persisted&&!suspended)suspend();resume()});
+    documentObject.addEventListener('freeze',suspend);
+    documentObject.addEventListener('resume',resume);
     documentObject.addEventListener('visibilitychange', () => {
-      // Do not render LOCKED during the only period where the session is
-      // unknown. The restore result is the authority for that transition.
-      if (startupSessionPending) return;
-      if (documentObject.hidden) { stop(); if (!unlocked) setLocked('JARVIS is locked.'); }
-      else if (expiry && expiry <= now()) { stop(); setLocked('Your JARVIS session expired. Approve again on your iPhone.'); void start(); }
-      else if (unlocked&&!local?.renew()) void verifySession();
-      else if (!unlocked && !busy) void start();
+      if(documentObject.hidden){suspend();return}
+      if(suspended){resume();return}
+      if(startupSessionPending||forceLogin)return;
+      if(unlocked&&!local?.renew())void verifySession()
     });
+    if(!local)windowObject.addEventListener?.('jarvis-emergency-stop',()=>{void lockNow()});
     report(); setChecking();
-    if (windowObject.JARVIS_AUTH_CONFIG?.sessionRestore === true) void restore().then((restored) => { if (!restored) void start(); });
+    if(documentObject.hidden)suspend();
+    else if (windowObject.JARVIS_AUTH_CONFIG?.sessionRestore === true) void restore().then((restored) => { if (!restored&&!suspended&&!forceLogin) void start(); });
     else void start();
     return { start, restore, lock: lockNow, isUnlocked: () => unlocked };
   }
@@ -1184,6 +1310,6 @@ function mountLocalCheck(doc){
 if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', () => {
     if (document.getElementById('phone-unlock-form')) window.jarvisPhoneUnlock.mountPhone(document);
-    else if (document.getElementById('jarvis-session-lock') && window.JARVIS_AUTH_CONFIG?.enabled === true) window.jarvisPhoneUnlock.mountGlasses(document);
+    else if (document.getElementById('jarvis-session-lock') && (window.JARVIS_AUTH_CONFIG?.enabled === true||location.hostname==='jarvis-hud-staging.hlao-xiong.workers.dev')) window.jarvisPhoneUnlock.mountGlasses(document);
   }, { once: true });
 }

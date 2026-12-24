@@ -978,7 +978,10 @@
     return Object.freeze({ get client() { return client; }, get status() { return status; }, clear, ensureReady });
   }
 
+  const protectedHud=()=>globalThis.JARVIS_AUTH_CONFIG?.enabled===true||globalThis.location?.hostname==='jarvis-hud-staging.hlao-xiong.workers.dev';
+  const sessionReady=()=>!protectedHud()||globalThis.m23SessionActive?.()===true;
   function boot(document) {
+    if(!sessionReady())return null;
     const outlet = document.querySelector('#hud-screen');
     if (!outlet) return null;
     let hud; const conversations = { glm: [], granite: [] }; const visibleTranscript = createVisibleTranscript(); const chatScrollPositions = { glm: 0, granite: 0 }; const conversationMemory = createConversationMemory(); let visibleConversation = 'glm'; let chatStatus = 'DISCONNECTED · COMPLETE COMPANION UNLOCK TO CONNECT'; let chatBusy = false; let pendingChatMessage = ''; let retryChatMessage = ''; let lastGoogleApp = ''; let lastGmailSubjects = []; let lastGoogleOperation = null; let lastGoogleStatusCheck = false; let chatRequestGeneration = 0; let lastChatTransport = { category: 'none', status: null };
@@ -1466,6 +1469,7 @@
       }
     };
     const render = (state) => {
+      if(!sessionReady())return;
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube'||state.screen==='connect-app'&&state.mediaAppId==='youtube');
       outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather' || state.screen==='connect-app'&&state.mediaAppId!=='youtube');
       outlet.classList?.toggle('weather-mode',state.screen==='weather');
@@ -2005,6 +2009,7 @@
     document.addEventListener('click', reportSessionActivity, true);
     document.addEventListener('input', reportSessionActivity, true);
     const handleHudKeydown = (event) => {
+      if(!sessionReady())return;
       const key = navigationKey(event);
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape', 'Backspace'].includes(key)) reportSessionActivity(event);
       if (handleUpdateControlsKey(event, document)) return;
@@ -2034,7 +2039,7 @@
       hud.handleKey(event);
     };
     bindHudKeyboard(globalThis.addEventListener ? globalThis : document, handleHudKeydown);
-    globalThis.addEventListener?.('popstate', () => { const closePdf=googleAppViews[hud.snapshot().mediaAppId]?.closePdf;if(closePdf){closePdf();return;}if(youtubeState.current)leaveYoutubePlayer();hud.back(); });
+    globalThis.addEventListener?.('popstate', () => { if(!sessionReady())return;const closePdf=googleAppViews[hud.snapshot().mediaAppId]?.closePdf;if(closePdf){closePdf();return;}if(youtubeState.current)leaveYoutubePlayer();hud.back(); });
     hud.render();
     // Restore the short-lived device capability before a Media app is opened.
     // The renewal token stays in IndexedDB and is rotated by the relay; no
@@ -2051,8 +2056,9 @@
   if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded', () => {
     if(window.m23CameraCheck===true)return;
     registerHudUpdates(globalThis.navigator, globalThis, document);
-    if (shouldWaitForSession(globalThis.JARVIS_AUTH_CONFIG, document.body?.dataset?.jarvisSession)) {
-      document.addEventListener('jarvis-session-unlocked', () => boot(document), { once: true });
+    if (!sessionReady()) {
+      const enter=()=>{if(sessionReady()){document.removeEventListener('jarvis-session-unlocked',enter);boot(document)}};
+      document.addEventListener('jarvis-session-unlocked',enter);
       return;
     }
     boot(document);
