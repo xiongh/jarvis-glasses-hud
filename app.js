@@ -1991,7 +1991,8 @@
       else { youtubeState.status = result.persistent ? 'Connected. Loading subscriptions when YouTube opens…' : 'Connected for this session. Persistent storage is unavailable in this Web App.'; youtubeState.initialLoadPending = true; }
       render(hud.snapshot());
     };
-    let lastSessionActivity = -Infinity;
+    let lastSessionActivity = -Infinity, activityGeneration=0;
+    document.addEventListener('jarvis-session-locked',()=>{activityGeneration++;lastSessionActivity=-Infinity});
     const reportSessionActivity = (event) => {
       if (!event.isTrusted || document.visibilityState === 'hidden'
         || document.body?.dataset?.jarvisSession !== 'authenticated'
@@ -2001,9 +2002,13 @@
       const now = Date.now();
       if (now - lastSessionActivity < 15_000) return;
       lastSessionActivity = now;
+      const run=activityGeneration;
       void globalThis.fetch(authConfig.workerUrl + '/v1/hud/session/activity', {
         method: 'POST', mode: 'cors', credentials: 'include', cache: 'no-store',
         referrerPolicy: 'no-referrer', keepalive: true, headers: { 'X-Jarvis-HUD': 'activity' },
+      }).then(response=>{
+        if(run===activityGeneration&&(response.status===401||response.status===403))
+          document.dispatchEvent(new Event('jarvis-session-revoked'));
       }).catch(() => {});
     };
     document.addEventListener('click', reportSessionActivity, true);
@@ -2040,6 +2045,10 @@
     };
     bindHudKeyboard(globalThis.addEventListener ? globalThis : document, handleHudKeydown);
     globalThis.addEventListener?.('popstate', () => { if(!sessionReady())return;const closePdf=googleAppViews[hud.snapshot().mediaAppId]?.closePdf;if(closePdf){closePdf();return;}if(youtubeState.current)leaveYoutubePlayer();hud.back(); });
+    if(globalThis.location?.hash==='#menu'&&sessionReady()&&hud.snapshot().screen==='welcome'){
+      globalThis.history.replaceState(null,'',globalThis.location.pathname);
+      hud.select()
+    }
     hud.render();
     // Restore the short-lived device capability before a Media app is opened.
     // The renewal token stays in IndexedDB and is rotated by the relay; no
