@@ -1470,10 +1470,19 @@
     };
     // Only a view using managed data needs the catalog. Keep revocation
     // refreshes while app content or connected chat results are resident.
-    let catalogSync, catalogActive=false;
+    let catalogSync, catalogActive=false, menuEntered=false;
     const updateCatalogInterest=screen=>{
       if(!catalogSync)return;
-      const next=chatReadApps.size>0||!['welcome','menu','detail'].includes(screen);
+      const resident=chatReadApps.size>0||!!connectView.app||weather.initialized||slack.initialized||
+        Object.values(googleAppViews).some(v=>v.busy||v.initialized);
+      const next=resident||!['welcome','menu','detail'].includes(screen);
+      // Warm the Media shortcuts once on entry, without an idle timer.
+      const entering=screen==='menu'&&!menuEntered;
+      menuEntered=screen==='menu';
+      if(entering&&!next&&!catalogActive){
+        catalogActive=true;
+        try{void catalogSync.check()}finally{catalogActive=false}
+      }
       if(next===catalogActive)return;
       catalogActive=next;
       if(next)void catalogSync.check();
@@ -1959,7 +1968,7 @@
         isActive:()=>catalogActive&&document.visibilityState!=='hidden',
         onCatalog:(data,options)=>hud.setApplications(data,options)
       });
-      document.addEventListener('jarvis-session-locked',()=>{catalogActive=false;sync.clear(true)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')void sync.check();});globalThis.addEventListener?.('focus',()=>void sync.check());sync.start();
+      document.addEventListener('jarvis-session-locked',()=>{menuEntered=false;catalogActive=false;sync.clear(true)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')void sync.check();});globalThis.addEventListener?.('focus',()=>void sync.check());sync.start();
     }
     document.addEventListener?.('jarvis-session-unlocked', () => { if (!visualScope || !visualScope.active) visualScope = newVisualScope(); render(hud.snapshot()); });
     document.addEventListener?.('jarvis-session-locked', () => {
