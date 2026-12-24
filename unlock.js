@@ -631,17 +631,13 @@ function mountLocalCheck(doc){
  panel.style.cssText='display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;padding:16px;justify-content:center;height:100dvh;font-size:18px';
  for(const b of controls)b.style.cssText='position:static;display:block;min-height:44px;min-width:210px;font-size:18px';
  let attempts=0,active,lease,alarm,warning=false,disabled=false,epoch=0,serial=0,pinned;
- let deadline=0,clockTimer,phase='',frozen=false;
+ let renewal,phase='',frozen=false,restrictedUntil=0;
  const running=()=>!frozen&&!disabled&&visible();
- function render(){
-   clearTimeout(clockTimer);
-   const left=Math.ceil((deadline-Date.now())/1000);
-   const time=left>0?Math.floor(left/60)+':'+String(left%60).padStart(2,'0')+' left. ':'';
-   access.textContent=time+phase;
-   if(left>0&&running())clockTimer=setTimeout(render,Math.min(1000,deadline-Date.now()));
-   else if(deadline&&left<=0){deadline=0;invalidate('Test window ended. Camera off.')}
+ function render(){access.textContent=phase}
+ function begin(){
+   if(!allowed()){phase='Checking camera access...';render()}
+   return {epoch,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),renewal:allowed()?renewal:undefined}
  }
- function begin(){if(!allowed()){phase='Checking camera access...';render()}return {epoch,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')}}
  const visible=()=>location.hash==='#camera-check'&&doc.hasFocus()&&!doc.hidden&&navigator.onLine&&window===top&&isSecureContext&&doc.body.dataset.jarvisSession==='authenticated';
  const allowed=()=>!!lease&&visible()&&!disabled&&performance.now()<lease.until&&Date.now()<lease.wall;
  function end(message){
@@ -650,7 +646,7 @@ function mountLocalCheck(doc){
    start.disabled=!allowed();note.textContent=message;
  }
  function invalidate(reason){
-   epoch++;clearTimeout(alarm);lease=null;
+   epoch++;clearTimeout(alarm);lease=null;renewal=undefined;
    phase=disabled?'Access stopped.':!navigator.onLine?'Offline. Camera off.':
      typeof reason==='string'?reason:'Checking camera access…';
    render();
@@ -663,17 +659,17 @@ function mountLocalCheck(doc){
  function accept(result,t,w,request){
    if(request.epoch!==epoch||request.id!==serial)return;
    const p=result.localCamera;
-   if(!p)return invalidate('Waiting for a test window. Keep Vision open.');
-   if(p.expired===true)return invalidate('Test window ended. Camera off.');
+   if(!p)return invalidate('Camera access unavailable. Check Phone Hub.');
    if(p.stopped===true)return invalidate('Access stopped. Camera off.');
-   if(Number.isInteger(p.bp)&&p.bp>=8000)return invalidate(p.bp>=9000?'Budget stop. Camera off.':'Budget restricted. Camera off.');
+   if(Number.isInteger(p.bp)&&p.bp>=8000){
+     restrictedUntil=Date.now()+60000;
+     return invalidate(p.bp>=9000?'Budget stop. Camera off.':'Budget restricted. Camera off.');
+   }
    if(!visible()||disabled||!p||!/^[a-f0-9]{40}$/.test(build)||p.build!==build||p.nonce!==request.nonce||Math.abs(Date.now()-p.issued)>3000||Date.now()>=p.until||p.allowed!==true||p.stopped!==false||!Number.isInteger(p.bp)||p.bp<0||p.bp>=8000||
       !/^[a-f0-9]{64}$/.test(p.binding)||!Number.isSafeInteger(p.until)||!Number.isSafeInteger(p.issued)||
       p.until>result.expiresAt*1000||p.until<=p.issued||p.until-p.issued>3000||
-      !Number.isSafeInteger(p.started)||!Number.isSafeInteger(p.end)||p.end-p.started!==240000||
-      p.started>p.issued||p.end<p.until||p.end>result.expiresAt*1000||
-      (deadline&&deadline!==p.end)||(pinned&&pinned!==p.binding))return invalidate('Access stale or invalid. Camera off.');
-   pinned=p.binding;deadline=p.end;
+      !/^[0-9a-f]{64}$/.test(p.renewal)||(pinned&&pinned!==p.binding))return invalidate('Access stale or invalid. Camera off.');
+   pinned=p.binding;renewal={at:p.issued,proof:p.renewal};
    const span=Math.min(p.until-w,p.until-p.issued,result.expiresAt*1000-w);
    lease={binding:p.binding,until:t+span,wall:w+span};
    if(!allowed())return invalidate();
@@ -735,7 +731,7 @@ function mountLocalCheck(doc){
  doc.addEventListener('resume',()=>{frozen=false});
  window.addEventListener('pagehide',()=>{frozen=true;invalidate('Paused. Camera off.')});
  window.addEventListener('pageshow',()=>{frozen=false});
- invalidate();return {accept,invalidate,begin,running,build}
+ invalidate();return {accept,invalidate,begin,running,build,delay:()=>Math.max(0,restrictedUntil-Date.now()),renew:allowed}
 }
 
     const local=windowObject.m23CameraCheck===true?mountLocalCheck(documentObject):null;
@@ -761,7 +757,7 @@ function mountLocalCheck(doc){
       if (run !== sessionGeneration || !unlocked || !worker) return;
       if(local&&(!local.running()||checking))return;
       if(local)checking=true;
-      const t=performance.now(),w=now(),requestId=local?.begin(); try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', local?{cameraNonce:requestId.nonce,b:local.build}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; local?.accept(result,t,w,requestId); scheduleSessionWatch(run); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'Too many checks. Wait for access.':'Session check failed. Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
+      const t=performance.now(),w=now(),requestId=local&&!local.delay()?local.begin():null; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', requestId?{cameraNonce:requestId.nonce,b:local.build,renew:requestId.renewal}:{}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if (result.authorized !== true || !Number.isSafeInteger(result.expiresAt)) throw new Error('Session validation was invalid.'); expiry = result.expiresAt * 1000; if(requestId)local.accept(result,t,w,requestId); scheduleSessionWatch(run,local?.renew()?Math.max(300,2100-(performance.now()-t)):SESSION_WATCH_INTERVAL_MS); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'Too many checks. Wait for access.':'Session check failed. Camera off.'); if (error?.status === 401) { stop(); setLocked('Your phone session ended. Unlock again with your iPhone.'); } else scheduleSessionWatch(run); }
       finally { if(local)checking=false; }
     };
     if(local){
