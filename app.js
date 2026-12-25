@@ -1481,8 +1481,15 @@
       }
     };
     // Only a view using managed data needs the catalog. Keep revocation
-    // refreshes while app content or connected chat results are resident.
+    // checks while a managed view is active, then revalidate before showing it again.
     let catalogSync, catalogActive=false, menuEntered=false;
+    let pausingCatalog=false, needsCatalog=false;
+    // Suspend network and presentation, without treating navigation as revocation.
+    // Invalidation on logout, removal and revision changes remains unconditional.
+    const pauseCatalog=()=>{
+      pausingCatalog=true;needsCatalog=true;
+      try{catalogSync.clear(true)}finally{pausingCatalog=false}
+    };
     const updateCatalogInterest=screen=>{
       if(!catalogSync)return;
       const next=activity.foreground()&&!['welcome','menu','detail'].includes(screen);
@@ -1496,12 +1503,18 @@
       if(next===catalogActive)return;
       catalogActive=next;
       if(next)void catalogSync.check();
-      else catalogSync.clear(true)
+      else pauseCatalog()
     };
     const render = (state) => {
       if(!sessionReady()||document.hidden||document.visibilityState==='hidden')return;
       const view=activity.enter(state.screen+'/' + (state.mediaAppId||''));
       updateCatalogInterest(state.screen);
+      if(catalogActive&&needsCatalog){
+        connectView.pendingMedia?.close?.();connectView.pendingMedia=null;
+        connectView.universal?.dispose?.();connectView.universal=null;
+        outlet.replaceChildren();outlet.textContent='Checking access…';
+        return
+      }
       if(view&&catalogActive&&!view.watch){
         view.watch=true;
         const watch=()=>view.later('catalog',5000,()=>{void catalogSync.check();watch()});
@@ -2008,7 +2021,11 @@
       const sync=catalogSync=globalThis.JarvisAppManagement.createSynchronizer({
         load:appClient.catalog,isUnlocked:()=>sessionReady()&&document.body?.dataset?.jarvisSession==='authenticated',
         isActive:()=>catalogActive&&activity.foreground(),
-        onCatalog:(data,options)=>hud.setApplications(data,options)
+        onCatalog:(data,options)=>{
+          if(pausingCatalog&&options?.locked)return;
+          needsCatalog=false;
+          hud.setApplications(data,options)
+        }
       });
       document.addEventListener('jarvis-session-locked',()=>{menuEntered=false;catalogActive=false;sync.clear(true)});
       globalThis.addEventListener?.('focus',()=>void sync.check());
