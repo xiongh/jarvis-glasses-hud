@@ -835,6 +835,40 @@ function mountLocalCheck(doc){
    const delay=Math.min(1200-(now-lastCheck),left-1600);
    return Math.max(1,delay,renewals.length>=30?renewals[0]+60000-now:0)
  }
+ // Optional measurements never authorize a capture. One volatile sample at a time.
+ const stopKey='vision-profile-end:'+build;
+ let sample,disabledProfile=false,windowEnd=0,checkNumber=0;
+ function endProfile(){
+   disabledProfile=true;sample=null;windowEnd=0;
+   try{localStorage.setItem(stopKey,'1')}catch{}
+ }
+ function observeWindow(p){
+   if(disabledProfile)return;
+   try{if(localStorage.getItem(stopKey))return endProfile()}catch{return}
+   if(!Number.isSafeInteger(p.sampleEnd)||p.sampleEnd<=p.issued||p.sampleEnd-p.issued>604800000||
+      !Number.isSafeInteger(p.sampleCheck)||p.sampleCheck<1||p.sampleCheck>3333||
+      (windowEnd&&windowEnd!==p.sampleEnd)||p.sampleCheck<=checkNumber){
+     if(windowEnd)endProfile();
+     return
+   }
+   windowEnd=p.sampleEnd;checkNumber=p.sampleCheck;
+   if(sample)sample.last=checkNumber
+ }
+ function beginSample(single){
+   sample=null;
+   try{
+     const id=Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('');
+     sample={id,single,at:performance.now(),first:allowed()?checkNumber:0,last:0,checks:0};
+   }catch{}
+ }
+ function finishSample(ok){
+   const s=sample;sample=null;
+   if(!s||!ok||disabledProfile||Date.now()>=windowEnd||!allowed()||!checkNumber)return;
+   const tag=(s.single?'M':'F')+s.id.slice(0,6)+' #'+(s.first||s.last||checkNumber);
+   const duration=Math.max(0,Math.round(performance.now()-s.at));
+   info.textContent+=' · '+tag+' '+duration+'ms '+s.checks+' checks';
+ }
+
  let renewal,phase='',frozen=false,restrictedUntil=0;
  const running=()=>!frozen&&!disabled&&visible();
  function render(){access.textContent=phase}
@@ -860,6 +894,7 @@ function mountLocalCheck(doc){
      if(renewals.length>=30){invalidate('AUTH-RATE Wait for access.');return null}
      renewals.push(now)
    }
+   if(sample)sample.checks++;
    lastCheck=now;
    if(!allowed()){phase='Checking camera access...';render()}
    return {epoch,intent,id:++serial,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),renewal:allowed()?renewal:undefined}
@@ -869,6 +904,7 @@ function mountLocalCheck(doc){
  function end(message){
    const a=active;active=null;
    a?.abort();camera.stop();title.hidden=false;
+   finishSample(!!a);
    if(a&&info.textContent==='Waiting for video. Local only.')info.textContent='0 frames sampled.';
    busy(false);manual.disabled=start.disabled=!running()||!lease;note.textContent=message;
    if(a&&allowed())onCapture?.(false,performance.now()-lastCheck);
@@ -904,6 +940,7 @@ function mountLocalCheck(doc){
    if(!p)return invalidate('AUTH-MISSING Check Phone Hub.');
    if(p.stopped===true)return invalidate('Access stopped. Camera off.');
    if(Number.isInteger(p.bp)&&p.bp>=8000){
+     if(windowEnd)endProfile();
      restrictedUntil=Date.now()+60000;
      return invalidate(p.bp>=9000?'Budget stop. Camera off.':'Budget restricted. Camera off.');
    }
@@ -912,6 +949,8 @@ function mountLocalCheck(doc){
       p.until>result.expiresAt*1000||p.until<=p.issued||p.until-p.issued>3000||
       !/^[0-9a-f]{64}$/.test(p.renewal)||(pinned&&pinned!==p.binding))return invalidate('AUTH-INVALID Camera off.');
    if(active&&!allowed())return invalidate('AUTH-TIME '+active.phase+'. Camera off.');
+   observeWindow(p);
+   if(sample&&!sample.first)sample.first=checkNumber;
    pinned=p.binding;renewal={at:p.issued,proof:p.renewal};
    const span=Math.min(p.until-w,p.until-p.issued,result.expiresAt*1000-w);
    lease={binding:p.binding,until:t+span,wall:w+span};
@@ -936,9 +975,10 @@ function mountLocalCheck(doc){
      void capture(action.single)
    }
  }
- function emergency(){disabled=true;invalidate();lock.click()}
+ function emergency(){if(windowEnd)endProfile();disabled=true;invalidate();lock.click()}
  const activate=async (e,single=false)=>{
    if(!e.isTrusted||active||intent||!running()||start.disabled||Date.now()<restrictedUntil)return;
+   beginSample(single);
    if(allowed()&&Math.min(lease.until-performance.now(),lease.wall-Date.now())>1800)
      return capture(single);
    // Keep the chosen action in this foreground session only. Never queue a retry.
@@ -1010,7 +1050,8 @@ function mountLocalCheck(doc){
  };
  start.onclick=e=>activate(e);
  manual.onclick=e=>activate(e,true);
- lock.addEventListener('click',()=>{disabled=true;invalidate()},{capture:true});
+ doc.addEventListener('jarvis-session-locked',()=>{if(windowEnd)endProfile()});
+ lock.addEventListener('click',()=>{if(windowEnd)endProfile();disabled=true;invalidate()},{capture:true});
  stop.onclick=emergency;
  for(const ev of ['offline','pagehide','hashchange','popstate','blur'])window.addEventListener(ev,invalidate);
  for(const ev of ['visibilitychange','jarvis-session-locked','freeze'])doc.addEventListener(ev,invalidate);

@@ -804,25 +804,31 @@
     return false;
   }
 
-  function createGoogleAppsActions({ state, connector, hud, render = () => {} }) {
+  function createGoogleAppsActions({ state, connector, hud, render = () => {}, activity }) {
     const redraw = () => render(hud.snapshot());
     let restoreInFlight = null;
     let retryCount = 0;
     const retry = () => {
       if (retryCount >= 3 || globalThis.navigator?.onLine === false) return;
       const delay = 1000 * (2 ** retryCount++);
-      setTimeout(() => { void api.restore(); }, delay);
+      if(activity) {
+        const scope=activity.current();
+        if(scope)scope.later('restore',delay,()=>{void api.restore()});
+        else state.restoring=false;
+      }else setTimeout(() => { void api.restore(); }, delay);
     };
     const api = {
       async restore() {
+        if(activity&&!activity.foreground())return;
         if (restoreInFlight) return restoreInFlight;
         if (!connector?.restore) return;
+        const original=activity?.current();
         state.busy = true; state.restoring = true; state.status = 'Restoring saved Google Apps approval…'; redraw();
         restoreInFlight = Promise.resolve(connector.restore()).then((value) => {
           if (value.paired) { retryCount = 0; state.restoring = false; state.status = `Connected: ${value.apps.join(', ')}. Approval expires after 30 days.`; }
-          else if (value.transient) { state.status = 'Saved approval is waiting for a connection. Retrying automatically…'; retry(); }
+          else if (value.transient && (!activity||original?.valid())) { state.status = 'Saved approval is waiting for a connection. Retrying automatically…'; retry(); }
           else { state.restoring = false; state.status = value.storageAvailable ? 'No saved Google Apps approval. Start phone approval.' : 'Persistent browser storage is unavailable. Pairing works until this session expires.'; }
-        }).catch(() => { state.status = 'Saved approval is waiting for a connection. Retrying automatically…'; retry(); }).finally(() => { state.busy = false; restoreInFlight = null; redraw(); });
+        }).catch(() => { if(activity&&!original?.valid()){state.restoring=false;return} state.status = 'Saved approval is waiting for a connection. Retrying automatically…'; retry(); }).finally(() => { state.busy = false; restoreInFlight = null; redraw(); });
         return restoreInFlight;
         if(!connector?.restore)return;
         state.busy=true;state.status='Restoring saved Google Apps approval…';redraw();
@@ -980,10 +986,46 @@
 
   const protectedHud=()=>globalThis.JARVIS_AUTH_CONFIG?.enabled===true||globalThis.location?.hostname==='jarvis-hud-staging.hlao-xiong.workers.dev';
   const sessionReady=()=>!protectedHud()||globalThis.m23SessionActive?.()===true;
+  // A scope belongs to one authenticated foreground view. No background grants.
+  function createBackgroundActivityManager({ authorized, visible, online, schedule=setTimeout, cancel=clearTimeout }) {
+    let scope;
+    const eligible=()=>authorized()&&visible()&&online();
+    function leave(){
+      const old=scope;
+      scope=undefined;
+      if(!old)return;
+      old.abort.abort();
+      for(const drop of old.resources.values())try{drop()}catch{}
+      old.resources.clear();
+    }
+    function enter(view){
+      if(!view||!eligible()){leave();return}
+      if(scope?.view===view)return scope;
+      leave();
+      const current=scope={view,abort:new AbortController(),resources:new Map()};
+      current.valid=()=>current===scope&&eligible();
+      current.own=(name,drop)=>{
+        if(!current.valid()||current.resources.has(name)){drop();return false}
+        current.resources.set(name,drop);return true
+      };
+      current.later=(name,wait,fn)=>{
+        if(!current.valid()||current.resources.has(name))return;
+        const id=schedule(()=>{current.resources.delete(name);if(current.valid())fn()},wait);
+        current.own(name,()=>cancel(id))
+      };
+      return current
+    }
+    return {enter,leave,current:()=>scope?.valid()?scope:undefined,foreground:()=>!!scope?.valid()}
+  }
+
   function boot(document) {
     if(!sessionReady())return null;
     const outlet = document.querySelector('#hud-screen');
     if (!outlet) return null;
+    const activity=createBackgroundActivityManager({
+      authorized:sessionReady,visible:()=>!document.hidden&&document.visibilityState!=='hidden',
+      online:()=>globalThis.navigator?.onLine!==false
+    });
     let hud; const conversations = { glm: [], granite: [] }; const visibleTranscript = createVisibleTranscript(); const chatScrollPositions = { glm: 0, granite: 0 }; const conversationMemory = createConversationMemory(); let visibleConversation = 'glm'; let chatStatus = 'DISCONNECTED · COMPLETE COMPANION UNLOCK TO CONNECT'; let chatBusy = false; let pendingChatMessage = ''; let retryChatMessage = ''; let lastGoogleApp = ''; let lastGmailSubjects = []; let lastGoogleOperation = null; let lastGoogleStatusCheck = false; let chatRequestGeneration = 0; let lastChatTransport = { category: 'none', status: null };
     const appendConversation = (model, ...entries) => { conversations[model].push(...entries); if (conversations[model].length > 12) conversations[model] = conversations[model].slice(-12); visibleTranscript.append(model, ...entries); };
     const authConfig = globalThis.JARVIS_AUTH_CONFIG || {};
@@ -1033,11 +1075,6 @@
     const deviceApps = authConfig.workerUrl && relayConfig.workerOrigin ? createOwnerAppsClient({ authWorker: authConfig.workerUrl, appsWorker: relayConfig.workerOrigin, deviceReadOnly: true, onDiagnostic: updateOwnerAppsDiagnostic }) : null;
     const ownerAppsState = { status: ownerApps ? 'Verifying your unlocked owner session…' : 'Google Apps owner authorization is not configured.', busy: false, ready: false, grantState: 'checking', selected: new Set(), connected: new Set(), disabled: new Set() };
     const googleConnectorState = { status: googleConnectors?.available() ? 'Not paired. Start a short-lived phone approval.' : 'Google Apps relay is not configured in this HUD release.', pairing: null, busy: false, result: '' };
-    if (googleConnectors?.available()) {
-      googleConnectorState.status = 'Restoring saved Google Apps approval…';
-      googleConnectorState.busy = true;
-      googleConnectorState.restoring = true;
-    }
     const youtubeState = { section: 'subscriptions', status: 'Checking saved YouTube connection…', query: '', pageToken: '', videos: [], channels: [], subscriptions: [], history: [], favorites: [], current: null, resumeAt: 0, playerStatus: 'Player is not open.', pairing: null, sessionReady: false, sessionVerified: false, needsReauth: false, loadSucceeded: false, initialLoadPending: false, errorCode: '' };
     const youtubeRequestGate = createRequestGate();
     let youtubePlayer = null;
@@ -1045,8 +1082,8 @@
     let youtubeRecordedStart = false;
     let youtubePairTimer = null;
     let youtubePairCheckBusy = false;
-    let googlePairTimer = null;
-    let googlePairCheckBusy = false;
+
+
     let deviceAppsReady = false;
     const managedGmail = authConfig.applicationManagement === true && deviceApps;
     async function readAuthorizedGmail(message, signal) {
@@ -1214,34 +1251,6 @@
         render(hud.snapshot());
       } finally { youtubePairCheckBusy = false; }
     };
-    const stopGooglePairingWatch = () => { if (googlePairTimer) clearInterval(googlePairTimer); googlePairTimer = null; };
-    const checkGooglePairing = async () => {
-      if (googlePairCheckBusy || !googleConnectorState.pairing) return;
-      googlePairCheckBusy = true;
-      try {
-        const result = await googleAppsActions.pollPairing();
-        if (!result?.paired) return;
-        stopGooglePairingWatch();
-        // The fresh capability stays only in the display runtime and its
-        // encrypted device store. Re-run the current direct browser request;
-        // no GLM prompt or owner-session read is involved.
-        if (hud.snapshot().screen === 'google-app') {
-          const appId = hud.snapshot().mediaAppId;
-          const view = googleAppViews[appId];
-          if (view) void runGoogleAppCommand(appId, googleBrowseCommand(appId, view), view.detail);
-        }
-      } finally { googlePairCheckBusy = false; }
-    };
-    const beginGooglePairing = async () => {
-      if (googleConnectorState.pairing || googleConnectorState.busy) return;
-      const pairing = await googleAppsActions.startPairing();
-      if (!pairing || !googleConnectorState.pairing) return;
-      stopGooglePairingWatch();
-      // Short-lived pairings are polled only while one is on screen. This
-      // consumes no Google API quota and stops as soon as approval arrives.
-      googlePairTimer = setInterval(() => { void checkGooglePairing(); }, 1000);
-      void checkGooglePairing();
-    };
     const documentTarget = (appId, command) => {
       const number = Number((String(command || '').match(/\b(\d{1,2})\b/) || [])[1]);
       if (!Number.isInteger(number) || number < 1 || number > 10) return null;
@@ -1271,7 +1280,7 @@
     };
     const runGoogleAppCommand = async (appId, command, detail = false) => {
       const screen = GOOGLE_APP_SCREENS[appId], view = googleAppViews[appId];
-      if (!screen || !view || view.busy) return;
+      if (!screen || !view || view.busy || !activity.foreground() || hud.snapshot().mediaAppId!==appId) return;
       const message = String(command || '').trim();
       if (!message || message.length > 1200) { view.status = `${screen.title} REQUEST IS UNAVAILABLE`; render(hud.snapshot()); return; }
       const scope = visualScope, operation = (view.operation || 0) + 1; view.operation = operation;
@@ -1285,9 +1294,12 @@
         // route validates the same parent phone session on every request and
         // seals selection context server-side; it cannot manage OAuth, pair
         // devices, or expose a provider resource identifier.
+        const foreground=activity.current();
         const performRead = async (signal) => {
+          if(!foreground?.valid()||signal?.aborted)throw new Error('Read cancelled.');
           if (appId === 'gmail' && managedGmail) return readAuthorizedGmail(message, signal);
           if (!googleConnectors?.paired()) await googleAppsActions.restore();
+          if(!foreground.valid()||signal?.aborted)throw new Error('Read cancelled.');
           const documentPreview = detail ? await documentPreviewResult(appId, message, signal) : null;
           if (documentPreview) return documentPreview;
           if (googleConnectors?.paired()) return googleConnectors.runCommand(message, { structured: true, signal });
@@ -1386,7 +1398,7 @@
     const appClient=managed?globalThis.JarvisAppManagement.createClient({youtubeManaged:authConfig.youtubeManagement===true}):null;
     const connectView={app:'',tool:'',input:{},result:null,status:'',busy:false,generation:0,youtubeHistory:[],youtubeIndex:-1,youtubeQuery:'',youtubePlayOnReady:false};
     const readConnect=async(app,tool,input={limit:10},navigation=null)=>{
-      if(!appClient||connectView.busy)return;const generation=++connectView.generation;Object.assign(connectView,{app:app.id,tool,input,busy:true,status:'Loading read-only content…',youtubePlayOnReady:false});render(hud.snapshot());
+      if(!appClient||connectView.busy||!activity.foreground()||hud.snapshot().mediaAppId!==app.id)return;const generation=++connectView.generation;Object.assign(connectView,{app:app.id,tool,input,busy:true,status:'Loading read-only content…',youtubePlayOnReady:false});render(hud.snapshot());
       try{const result=await visualScope.request('connect:'+app.id,signal=>appClient.read(app.id,tool,input,signal));if(generation!==connectView.generation)return;connectView.result=result;connectView.status=result.items.length?'Read-only bounded content':'No results.';
         if(app.id==='youtube'){connectView.youtubePlayOnReady=tool==='get_video'&&navigation===null;if(Number.isInteger(navigation))connectView.youtubeIndex=navigation;else if(navigation!=='refresh'){const entry={tool,input:{...input}},previous=connectView.youtubeHistory[connectView.youtubeIndex];if(!previous||JSON.stringify(previous)!==JSON.stringify(entry)){connectView.youtubeHistory=connectView.youtubeHistory.slice(0,connectView.youtubeIndex+1);connectView.youtubeHistory.push(entry);if(connectView.youtubeHistory.length>16)connectView.youtubeHistory.shift();connectView.youtubeIndex=connectView.youtubeHistory.length-1;}}}}
       catch(error){if(generation===connectView.generation){connectView.result=null;connectView.status='Content unavailable. Code: '+(error.message||'APP_SERVICE_UNAVAILABLE');}}
@@ -1473,13 +1485,11 @@
     let catalogSync, catalogActive=false, menuEntered=false;
     const updateCatalogInterest=screen=>{
       if(!catalogSync)return;
-      const resident=chatReadApps.size>0||!!connectView.app||weather.initialized||slack.initialized||
-        Object.values(googleAppViews).some(v=>v.busy||v.initialized);
-      const next=resident||!['welcome','menu','detail'].includes(screen);
+      const next=activity.foreground()&&!['welcome','menu','detail'].includes(screen);
       // Warm the Media shortcuts once on entry, without an idle timer.
       const entering=screen==='menu'&&!menuEntered;
       menuEntered=screen==='menu';
-      if(entering&&!next&&!catalogActive){
+      if(entering&&!next&&!catalogActive&&activity.foreground()){
         catalogActive=true;
         try{void catalogSync.check()}finally{catalogActive=false}
       }
@@ -1489,8 +1499,33 @@
       else catalogSync.clear(true)
     };
     const render = (state) => {
-      if(!sessionReady())return;
+      if(!sessionReady()||document.hidden||document.visibilityState==='hidden')return;
+      const view=activity.enter(state.screen+'/' + (state.mediaAppId||''));
       updateCatalogInterest(state.screen);
+      if(view&&catalogActive&&!view.watch){
+        view.watch=true;
+        const watch=()=>view.later('catalog',5000,()=>{void catalogSync.check();watch()});
+        watch()
+      }
+      if(view&&!view.entered){
+        view.entered=true;
+        if(state.screen==='connect-apps'&&!googleConnectors?.paired())view.later('google',0,()=>void googleAppsActions.restore());
+        if(state.screen==='youtube'&&authConfig.youtubeManagement!==true&&!youtubeState.sessionReady)
+          view.later('youtube',0,()=>void restoreYoutubeSession().catch(()=>{youtubeState.sessionReady=true;youtubeState.status='Retry connection.';if(view.valid())render(hud.snapshot())}));
+        const app=state.mediaAppId;
+        view.own('reads',()=>{
+          if(app){
+            visualScope?.cancel('google:'+app);visualScope?.cancel('connect:'+app);
+            if(app==='slack'&&slack.busy){slack.controller?.abort();slack.generation++;slack.busy=false;slack.initialized=false}
+            if(app==='weather'&&weather.busy){weatherClient?.clear();weather.generation++;weather.busy=false;weather.initialized=false}
+            if(connectView.app===app&&connectView.busy){connectView.generation++;connectView.busy=false;connectView.app=''}
+            const google=googleAppViews[app];
+            if(google?.busy){google.operation++;google.busy=false;google.initialized=false}
+          }
+          if(state.screen==='youtube')leaveYoutubePlayer();
+          if(googleConnectorState.restoring&&!googleConnectorState.busy)googleConnectorState.restoring=false;
+        })
+      }
       outlet.classList?.toggle('youtube-mode', state.screen === 'youtube'||state.screen==='connect-app'&&state.mediaAppId==='youtube');
       outlet.classList?.toggle('google-app-mode', state.screen === 'google-app' || state.screen === 'slack' || state.screen === 'weather' || state.screen==='connect-app'&&state.mediaAppId!=='youtube');
       outlet.classList?.toggle('weather-mode',state.screen==='weather');
@@ -1733,6 +1768,8 @@
         send.addEventListener('click', async () => {
           const evaluation = send.dataset.evaluation === 'granite'; delete send.dataset.evaluation;
           const pendingMessage = prompt.value.trim(); if (!pendingMessage || chatBusy) return;
+          const chatView=activity.current();
+          if(!chatView)return;
           const requestGeneration = ++chatRequestGeneration;
           const currentRequest = () => requestGeneration === chatRequestGeneration;
           if(!evaluation&&weatherApi?.intent(pendingMessage)&&!isGoogleReadRequest(pendingMessage)){
@@ -1747,6 +1784,7 @@
           if (!statusCheck && !stagingChat?.ready && chatAuthorization) {
             chatBusy = true; chatStatus = 'CONNECTING - RESTORING OWNER SESSION'; render(hud.snapshot());
             const restored = await chatAuthorization.ensureReady(); stagingChat = chatAuthorization.client; chatBusy = false;
+            if(!chatView.valid()||!currentRequest())return;
             if (!restored || !stagingChat?.ready) { render(hud.snapshot()); return; }
           }
           if (!statusCheck && !stagingChat?.ready) { chatStatus = 'DISCONNECTED · COMPLETE COMPANION UNLOCK TO CONNECT'; render(hud.snapshot()); return; }
@@ -1763,6 +1801,10 @@
           else if (useGoogleApps) chatStatus = googleConnectors?.paired() ? 'READING AUTHORIZED GOOGLE APPS…' : 'GOOGLE APPS APPROVAL REQUIRED · OPEN CONNECT APPS';
           else chatStatus = evaluation ? 'TESTING GRANITE · JARVIS IS THINKING…' : 'SENDING GLM · JARVIS IS THINKING…'; render(hud.snapshot());
           try {
+            if((statusCheck||useGoogleApps)&&!googleConnectors?.paired()){
+              await googleAppsActions.restore();
+              if(!currentRequest()||!chatView?.valid())return
+            }
             if (!evaluation && (isConversationRecapRequest(message) || (conversationMemory.size && isConversationTimelineFollowUp(message)))) {
               const reply = conversationMemory.recap(); appendConversation('glm', { role: 'user', text: message, kind: 'recap' }, { role: 'assistant', text: reply, kind: 'recap' });
               clearChatTransport(); chatStatus = `SESSION RECAP · ${Date.now() - startedAt} MS`;
@@ -1965,11 +2007,25 @@
     if(managed){
       const sync=catalogSync=globalThis.JarvisAppManagement.createSynchronizer({
         load:appClient.catalog,isUnlocked:()=>sessionReady()&&document.body?.dataset?.jarvisSession==='authenticated',
-        isActive:()=>catalogActive&&document.visibilityState!=='hidden',
+        isActive:()=>catalogActive&&activity.foreground(),
         onCatalog:(data,options)=>hud.setApplications(data,options)
       });
-      document.addEventListener('jarvis-session-locked',()=>{menuEntered=false;catalogActive=false;sync.clear(true)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')void sync.check();});globalThis.addEventListener?.('focus',()=>void sync.check());sync.start();
+      document.addEventListener('jarvis-session-locked',()=>{menuEntered=false;catalogActive=false;sync.clear(true)});
+      globalThis.addEventListener?.('focus',()=>void sync.check());
     }
+    const suspendApps=()=>{
+      activity.leave();
+      if(catalogActive){catalogActive=false;catalogSync?.clear(true)}
+    };
+    const resumeApps=()=>{
+      if(sessionReady()&&!activity.foreground()&&!document.hidden&&globalThis.navigator?.onLine!==false)render(hud.snapshot())
+    };
+    document.addEventListener?.('jarvis-session-locked',suspendApps);
+    document.addEventListener?.('visibilitychange',()=>document.hidden?suspendApps():resumeApps());
+    globalThis.addEventListener?.('pagehide',suspendApps);
+    globalThis.addEventListener?.('offline',suspendApps);
+    globalThis.addEventListener?.('online',resumeApps);
+    globalThis.addEventListener?.('pageshow',resumeApps);
     document.addEventListener?.('jarvis-session-unlocked', () => { if (!visualScope || !visualScope.active) visualScope = newVisualScope(); render(hud.snapshot()); });
     document.addEventListener?.('jarvis-session-locked', () => {
       visualScope?.invalidate();
@@ -1984,7 +2040,7 @@
       deviceAppsReady = false;
       chatRequestGeneration += 1; chatBusy = false; lastChatTransport = { category: 'none', status: null }; conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); pendingChatMessage = ''; retryChatMessage = ''; lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; visibleConversation = 'glm';
     });
-    const googleAppsActions = createGoogleAppsActions({ state: googleConnectorState, connector: googleConnectors, hud, render });
+    const googleAppsActions = createGoogleAppsActions({ state: googleConnectorState, connector: googleConnectors, hud, render, activity });
     const authorizeOwnerApps = async () => {
       if (!ownerApps || ownerAppsState.busy) return;
       ownerAppsState.busy = true; ownerAppsState.ready = false; ownerAppsState.grantState = 'checking'; ownerAppsState.status = 'Verifying your unlocked owner session…'; render(hud.snapshot());
@@ -2075,11 +2131,6 @@
       hud.select()
     }
     hud.render();
-    // Restore the short-lived device capability before a Media app is opened.
-    // The renewal token stays in IndexedDB and is rotated by the relay; no
-    // Google or owner credential is exposed to this page.
-    void googleAppsActions.restore();
-    if(authConfig.youtubeManagement!==true)void restoreYoutubeSession().catch(() => { youtubeState.sessionReady = true; youtubeState.sessionVerified = false; youtubeState.status = 'Could not verify the saved YouTube session. Check the connection and retry.'; render(hud.snapshot()); });
     return hud;
   }
 
@@ -2097,5 +2148,5 @@
     }
     boot(document);
   }, { once: true });
-  return { MENU, MEDIA_APPS, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, safeCalendarModel, calendarMinutes, calendarDisplayTime, calendarDisplayRange, calendarHourLabel, calendarLayout, googleListRows, googleAppNativeLabel, googleRowKind, googleRowTitle, googleSheetGrid, googleDocumentBlocks, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
+  return { MENU, MEDIA_APPS, createBackgroundActivityManager, createHud, createRequestGate, createYouTubeClient, normalizeBackendOrigin, navigationKey, bindHudKeyboard, isGoogleReadRequest, isGoogleStatusRequest, isGoogleStatusFollowUp, isGoogleRetryRequest, usableGoogleRetry, googleStatusReply, googleAppOutcomeLabel, googleAppFailureLabel, safeCalendarModel, calendarMinutes, calendarDisplayTime, calendarDisplayRange, calendarHourLabel, calendarLayout, googleListRows, googleAppNativeLabel, googleRowKind, googleRowTitle, googleSheetGrid, googleDocumentBlocks, googleAppHint, isGoogleFollowUp, matchesRecentGmailSubject, isConversationRecapRequest, isConversationTimelineFollowUp, createConversationMemory, boundedModelHistory, createVisibleTranscript, registerHudUpdates, handleUpdateControlsKey, shouldWaitForSession, handleConnectAppsKey, handleAppScreenKey, createGoogleAppsActions, createOwnerAppsClient, bindConnectAppsAction, createStagingChatAuthorization, boot };
 }));
