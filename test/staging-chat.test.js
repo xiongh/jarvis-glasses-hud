@@ -112,7 +112,7 @@ test('HUD routes only natural read-only Google Apps requests through the approve
   assert.equal(matchesRecentGmailSubject('unrelated conversation', ['CoinTracker weekly report']), false);
   const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   assert.match(source, /googleResult\?\.analysis \? 'completed'/);
-  assert.match(source, /googleConnectors\?\.paired\(\) \? await googleConnectors\.runCommand\(googleMessage\)/);
+  assert.match(source, /googleConnectors\?\.paired\(\) \? await googleConnectors\.runCommand\(googleMessage,\{signal:chatView\.abort\.signal\}\)/);
   assert.match(source, /filter\(\(item\) => item\.kind !== 'google'\)/);
   assert.match(source, /GOOGLE APPS NOT CONNECTED · NO GOOGLE REQUEST WAS SENT/);
   assert.match(source, /Provider login and grant management remain phone-only/);
@@ -132,7 +132,7 @@ test('HUD routes Google capability questions through the paired device capabilit
   assert.match(googleStatusReply({ connected: false, authorizationState: 'revoked', reconnectRequired: true }, 'drive'), /revoked.*reconnected/i);
   assert.match(googleStatusReply({ connected: false, authorizationState: 'disconnected' }, 'drive'), /not connected/i);
   const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-  assert.match(source, /runCommand\('__JARVIS_GOOGLE_CONNECTIVITY_TEST_V1__'\)/);
+  assert.match(source, /runCommand\('__JARVIS_GOOGLE_CONNECTIVITY_TEST_V1__',\{signal:chatView\.abort\.signal\}\)/);
   assert.doesNotMatch(source, /if \(ownerApps\) void authorizeOwnerApps\(\)/);
   assert.match(source, /CHECKING AUTHORIZED GOOGLE APPS/);
   assert.match(source, /let lastGoogleStatusCheck = false/);

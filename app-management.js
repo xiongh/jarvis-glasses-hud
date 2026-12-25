@@ -14,9 +14,10 @@
  }
  function createSynchronizer({load,isUnlocked,isActive=()=>true,onCatalog,onError=()=>{},setIntervalImpl=setInterval,clearIntervalImpl=clearInterval,interval=5000}){
   let generation=0,pending=null,signature='',timer=null;
-  const clear=(locked=false)=>{generation++;pending?.abort();pending=null;signature='';onCatalog({apps:[],revision:0,deferredApps:[{id:'youtube',reason:'UNIFIED_MANAGEMENT_DEFERRED'}]},{locked});};
+  const cancelPending=()=>{generation++;pending?.abort();pending=null;};
+  const clear=(locked=false)=>{cancelPending();signature='';onCatalog({apps:[],revision:0,deferredApps:[{id:'youtube',reason:'UNIFIED_MANAGEMENT_DEFERRED'}]},{locked});};
   const check=async()=>{if(pending||!isUnlocked()||!isActive())return;const controller=new AbortController(),ticket=generation;pending=controller;try{const data=await load(controller.signal);if(ticket!==generation||!isUnlocked())return;const next=JSON.stringify(data);if(next!==signature){signature=next;onCatalog(data,{locked:false});}}catch(error){if(ticket===generation&&isUnlocked()){signature='';onCatalog({apps:[],revision:0,deferredApps:[{id:'youtube',reason:'UNIFIED_MANAGEMENT_DEFERRED'}]},{locked:false});onError(error);}}finally{if(pending===controller)pending=null;}};
-  return {check,clear,start(){if(!timer)timer=setIntervalImpl(check,interval);void check();},dispose(){if(timer)clearIntervalImpl(timer);timer=null;clear(true);}};
+  return {check,clear,cancelPending,start(){if(!timer)timer=setIntervalImpl(check,interval);void check();},dispose(){if(timer)clearIntervalImpl(timer);timer=null;clear(true);}};
  }
  return Object.freeze({catalog,createClient,createSynchronizer});
 }));

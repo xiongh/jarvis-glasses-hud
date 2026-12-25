@@ -6,12 +6,14 @@ const test = require('node:test');
 const { mount, autoMount, trustedConfig, youtubeUrl } = require('../staging-apps-connect');
 class Element { constructor() { this.textContent=''; this.hidden=false; this.disabled=false; this.value=''; this.listeners=new Map(); } addEventListener(t,l) { this.listeners.set(t,l); } async fire(t) { return this.listeners.get(t)?.({ preventDefault() {} }); } focus() { this.focused=true; } }
 const response=(body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body});
-function fixture(fetchImpl) {
+function fixture(fetchImpl,devices=false) {
   const names=['staging-approve-authenticate','staging-approve-logout','staging-approve-status','staging-google-section','staging-google-summary','staging-glasses-approval','staging-glasses-show-pairing','staging-glasses-summary','staging-glasses-pairing-id','staging-glasses-pairing-code','staging-glasses-approve','staging-youtube-section','staging-youtube-summary','staging-youtube-manage','staging-service-status','staging-google-connect','staging-google-reconnect','staging-google-disconnect'];
+  if(devices)names.push('staging-device-session','staging-device-connect','staging-device-status');
   const el=Object.fromEntries(names.map(x=>[x,new Element()])); const googleApps=['gmail','google-calendar','google-contacts','google-drive','google-docs','google-sheets','google-tasks'].map(value=>({value,checked:false,disabled:false}));
   const doc={getElementById:id=>el[id],querySelectorAll:selector=>selector.includes('staging-google-app')?(selector.includes(':checked')?googleApps.filter(x=>x.checked):googleApps):[]};
   const win={isSecureContext:true,PublicKeyCredential:class{},confirm:()=>true,history:{replaceState(){this.replaced=true;}},location:{origin:'https://jarvis-hud-staging.hlao-xiong.workers.dev',search:'',assign(value){this.assigned=value;}},JARVIS_AUTH_CONFIG:{enabled:true,hudOrigin:'https://jarvis-hud-staging.hlao-xiong.workers.dev',workerUrl:'https://jarvis-auth-staging.hlao-xiong.workers.dev'},JARVIS_CONNECTORS_CONFIG:{enabled:true,workerOrigin:'https://jarvis-connected-apps-staging.hlao-xiong.workers.dev'}};
   const credential={id:'credential',rawId:new Uint8Array([1]).buffer,type:'public-key',response:{clientDataJSON:new Uint8Array([2]).buffer,authenticatorData:new Uint8Array([3]).buffer,signature:new Uint8Array([4]).buffer,userHandle:null},getClientExtensionResults:()=>({})}; const navigatorObject={credentials:{get:async()=>credential}};
+  if(devices){  const handlers={};doc.visibilityState='visible';doc.addEventListener=win.addEventListener=(name,f)=>handlers[name]=f;win.events=handlers;win.setTimeout=()=>{throw Error('OPTIONAL_TIMER')};}
   return {el,googleApps,win,doc,navigatorObject,controller:mount(doc,win,navigatorObject,fetchImpl)};
 }
 test('phone hub exchanges passkey authentication for a cookie-backed Connected Apps session without forwarding a bearer',async()=>{
@@ -52,3 +54,33 @@ test('Connections distinguishes Google authorization from explicit glasses devic
 test('Connections does not present pairing codes for an existing approved device unless the owner explicitly opens new-device approval', async()=>{const f=fixture(async(url,init={})=>{if(url.endsWith('/v1/auth/options'))return response({challengeId:'challenge',options:{challenge:'AQ',allowCredentials:[]}});if(url.endsWith('/v1/auth/verify'))return response({});if(url.endsWith('/v1/glasses/unlock/pending'))return response({pending:[]});if(url.endsWith('/v1/connected-apps/handoff'))return response({handoff:'b'.repeat(43)});if(url.endsWith('/v1/owner/session/handoff'))return response({});if(url.endsWith('/v1/owner/google/grant'))return response({connected:true,authorizationState:'connected',apps:['gmail'],disabledApps:[]});throw new Error(`Unexpected ${url}`);});f.el['staging-glasses-approval'].hidden=true;await f.el['staging-approve-authenticate'].fire('click');assert.equal(f.el['staging-glasses-approval'].hidden,true);assert.match(f.el['staging-glasses-summary'].textContent,/restore access automatically/i);await f.el['staging-glasses-show-pairing'].fire('click');assert.equal(f.el['staging-glasses-approval'].hidden,false);assert.equal(f.el['staging-glasses-show-pairing'].hidden,true);});
 test('staging configuration rejects production and admits only an isolated YouTube connector',()=>{assert.equal(trustedConfig({location:{origin:'https://evil.example'}}),null);assert.equal(youtubeUrl('https://jarvis-glasses-youtube.hlao-xiong.workers.dev/connect'),'');assert.equal(youtubeUrl('https://jarvis-glasses-youtube-staging.hlao-xiong.workers.dev/connect'),'https://jarvis-glasses-youtube-staging.hlao-xiong.workers.dev/connect');});
 test('browser bootstrap registers a DOM-ready mount',()=>{const doc={readyState:'loading',addEventListener(type,listener){this.type=type;this.listener=listener;}};assert.equal(autoMount({document:doc}),true);assert.equal(doc.type,'DOMContentLoaded');});
+
+test('fresh device presentation, explicit LOGIN, logout and hidden cancellation',async()=>{
+ let logged=false,hang=false,cancel=0;
+  const calls=[];const f=fixture(async(url,init)=>{calls.push({url,init});if(url.endsWith('/v1/connected-apps/handoff'))return response({handoff:'b'.repeat(43)},201);if(url.endsWith('/v1/owner/session/handoff'))return response({authenticated:true});if(url.endsWith('/v1/owner/google/grant'))return response({connected:true,authorizationState:'connected',apps:['gmail'],disabledApps:[]});if(url.endsWith('/v1/glasses/devices')){
+   if(hang)return new Promise((r,j)=>init.signal.addEventListener('abort',()=>{cancel++;j(Error('cancelled'))}));
+   return response({paired:true,devices:[{id:'a'.repeat(64),name:'test',authenticated:logged}]});
+  }
+  if(url.endsWith('/v1/glasses/devices/login')){logged=true;return response({ok:true})}
+  if(url.endsWith('/v1/glasses/devices/logout')){logged=false;return response({ok:true})}
+  throw new Error(`Unexpected ${url}`);},true);
+ const flush=()=>new Promise(setImmediate),action=f.el['staging-device-session'];
+ await flush();assert.equal(f.controller.state(),'authenticated');
+ assert.equal(action.textContent,'LOG IN');
+ const states=()=>calls.filter(c=>c.url.endsWith('/v1/glasses/devices')).length;
+ assert.equal(states(),1);
+ await action.fire('click');await flush();
+ assert(logged);assert.equal(action.textContent,'LOG OUT');
+ await action.fire('click');await flush();
+ assert(!logged);assert.equal(action.textContent,'LOG IN');
+ hang=true;f.win.events.pageshow();await flush();f.doc.visibilityState='hidden';f.win.events.visibilitychange();await flush();
+ assert.equal(cancel,1);const n=states();f.win.events.pageshow();await flush();assert.equal(states(),n);
+ hang=false;f.doc.visibilityState='visible';f.win.events.visibilitychange();f.win.events.pageshow();await flush();assert.equal(states(),n+1);
+ f.win.navigator={onLine:false};f.win.events.offline();await action.fire('click');await flush();
+ assert(!logged);assert.equal(states(),n+1);
+ f.win.navigator.onLine=true;f.win.events.pagehide();f.win.events.online();await flush();assert.equal(states(),n+1);
+ f.win.events.pageshow();await flush();assert.equal(states(),n+2);
+ logged=true;await action.fire('click');await flush();
+ assert(logged);assert.equal(calls.filter(c=>c.url.endsWith('/login')).length,1);
+ assert.equal(calls.filter(c=>c.url.endsWith('/logout')).length,1);
+});

@@ -489,21 +489,22 @@
       if (!/^(?:local|[a-f0-9]{40})$/.test(buildId || '')) return;
       versions.forEach((version) => { version.dataset.buildId = buildId; version.textContent = `BUILD ${buildId === 'local' ? 'LOCAL' : buildId.slice(0, 12)}`; });
     };
-    const checkManifest = async () => {
+    const checkManifest = async (signal) => {
       if (!globalThis.fetch) return false;
       try {
         // A unique query key bypasses this release's cache-first service worker.
-        const response = await globalThis.fetch(`${RELEASE_MANIFEST_URL}?check=${Date.now()}`, { cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        const response = await globalThis.fetch(`${RELEASE_MANIFEST_URL}?check=${Date.now()}`, { signal, cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'application/json' } });
         const manifest = await response.json();
         if (!response.ok || !/^(?:local|[a-f0-9]{40})$/.test(manifest.buildId || '') || !manifest.files || typeof manifest.files !== 'object') throw new Error('invalid manifest');
         return manifest;
       } catch {
-        show('Release check unavailable. The current HUD remains available.');
+        if (!signal?.aborted) show('Release check unavailable. The current HUD remains available.');
         return false;
       }
     };
-    const checkWithoutWorker = async () => {
-      const manifest = await checkManifest();
+    const checkWithoutWorker = async (signal) => {
+      const manifest = await checkManifest(signal);
+      if(signal.aborted)return false;
       if (!manifest) return false;
       latestBuildId = manifest.buildId;
       if (manifest.buildId === currentBuild()) show(`JARVIS ${currentBuild().slice(0, 12)} is current.`);
@@ -531,13 +532,30 @@
         else if (registration?.installing) show('The verified update is still downloading. The current HUD remains usable; CHECK UPDATES will retry safely.');
       }, 20_000) || null;
     };
-    const check = async () => {
-      if (!registration) return checkWithoutWorker();
+    // Public release metadata has no dependency on a signed-in application.
+    let away=false, disconnected=false;
+    const updates=createBackgroundActivityManager({
+      authorized:()=>true, visible:()=>!away&&!documentObject?.hidden&&documentObject?.visibilityState!=='hidden',
+      online:()=>!disconnected&&target.navigator?.onLine!==false
+    });
+    const check = () => {
+      const view=updates.enter('release');
+      if(!view)return Promise.resolve(false);
+      return view.run('manifest',performCheck).catch(()=>false)
+    };
+    const stopUpdates=()=>{
+      updates.leave();
+      checkButtons.forEach(button=>{button.disabled=false})
+    };
+    const performCheck = async (signal) => {
+      if (!registration) return checkWithoutWorker(signal);
       checkButtons.forEach((button) => { button.disabled = true; });
       show('Checking for a verified JARVIS release…');
-      const manifest = await checkManifest();
+      const manifest = await checkManifest(signal);
+      if(signal.aborted)return false;
       if (manifest) latestBuildId = manifest.buildId;
       return registration.update().then(() => {
+        if(signal.aborted)return false;
         if (manifest && manifest.buildId !== currentBuild()) {
           if (registration.waiting) releaseReady();
           else { show(`JARVIS ${manifest.buildId.slice(0, 12)} found. The verified update is installing…`); watchInstalling(); }
@@ -545,9 +563,9 @@
         else if (manifest) show(`JARVIS ${currentBuild().slice(0, 12) || manifest.buildId.slice(0, 12)} is current.`);
         return true;
       }).catch(() => {
-        show('Update check unavailable. The current HUD remains available.');
+        if(!signal.aborted)show('Update check unavailable. The current HUD remains available.');
         return false;
-      }).finally(() => { checkButtons.forEach((button) => { button.disabled = false; }); });
+      }).finally(() => { if(!signal.aborted)checkButtons.forEach((button) => { button.disabled = false; }); });
     };
     const activateLatest = () => {
       if (!registration?.waiting) {
@@ -600,11 +618,14 @@
         else if (reloadRequested) reloadAfterActivation();
       }
     });
-    target.addEventListener?.('online', () => { show(''); check(); });
+    target.addEventListener?.('offline',()=>{disconnected=true;stopUpdates()});
+    target.addEventListener?.('pagehide',()=>{away=true;stopUpdates()});
+    target.addEventListener?.('pageshow',()=>{if(away){away=false;void check()}});
+    target.addEventListener?.('online', () => { disconnected=false;show('');void check(); });
     documentObject?.addEventListener?.('visibilitychange', () => {
-      if (documentObject.visibilityState === 'visible') check();
+      if (documentObject.visibilityState === 'visible') void check(); else stopUpdates();
     });
-    target.setInterval?.(check, 6 * 60 * 60 * 1000);
+    // Explicit check, foreground transition and reconnect only.
     serviceWorker.register('./service-worker.js', { updateViaCache: 'none' }).then((value) => {
       registration = value;
       registration.addEventListener?.('updatefound', () => {
@@ -615,7 +636,7 @@
       watchInstalling();
       setCurrentBuild(currentBuild());
       void check();
-    }).catch(() => { void checkWithoutWorker(); });
+    }).catch(() => { if(!registration)void check(); });
     return { check, activateLatest };
   }
 
@@ -854,16 +875,18 @@
       async runCommand(command) {
         const help = connector?.commandHelp?.(command);
         if (help) { state.result = help; state.status = 'No Google request was sent.'; redraw(); return; }
+        const view=activity?.current();if(activity&&!view||state.busy)return;
         state.busy = true; state.status = 'Reading your authorized Google app…'; state.result = ''; redraw();
-        try { state.result = await connector.runCommand(command); state.status = 'Read-only lookup complete.'; }
-        catch (error) { state.status = error.message || 'Google lookup failed.'; }
-        finally { state.busy = false; redraw(); }
+        try { const reply=await connector.runCommand(command,{signal:view?.abort.signal});if(view&&!view.valid())return;state.result=reply; state.status = 'Read-only lookup complete.'; }
+        catch (error) { if(view&&!view.valid())return;state.status = error.message || 'Google lookup failed.'; }
+        finally { state.busy = false; if(!view||view.valid())redraw(); }
       },
       async testAllApps() {
+        const view=activity?.current();if(activity&&!view||state.busy)return;
         state.busy = true; state.status = 'Testing seven read-only Google Apps connections…'; state.result = ''; redraw();
-        try { state.result = await connector.runCommand(globalThis.jarvisGoogleConnectors?.CONNECTIVITY_TEST_COMMAND || '__JARVIS_GOOGLE_CONNECTIVITY_TEST_V1__'); state.status = 'Google Apps connectivity test complete.'; }
-        catch (error) { state.status = error.message || 'Google Apps connectivity test failed.'; }
-        finally { state.busy = false; redraw(); }
+        try { const reply=await connector.runCommand(globalThis.jarvisGoogleConnectors?.CONNECTIVITY_TEST_COMMAND || '__JARVIS_GOOGLE_CONNECTIVITY_TEST_V1__',{signal:view?.abort.signal});if(view&&!view.valid())return;state.result=reply; state.status = 'Google Apps connectivity test complete.'; }
+        catch (error) { if(view&&!view.valid())return;state.status = error.message || 'Google Apps connectivity test failed.'; }
+        finally { state.busy = false; if(!view||view.valid())redraw(); }
       },
       clear() {
         connector.clear(); state.pairing = null; state.result = ''; state.status = 'Authorization cleared from this glasses session.'; redraw();
@@ -987,37 +1010,59 @@
   const protectedHud=()=>globalThis.JARVIS_AUTH_CONFIG?.enabled===true||globalThis.location?.hostname==='jarvis-hud-staging.hlao-xiong.workers.dev';
   const sessionReady=()=>!protectedHud()||globalThis.m23SessionActive?.()===true;
   // A scope belongs to one authenticated foreground view. No background grants.
-  function createBackgroundActivityManager({ authorized, visible, online, schedule=setTimeout, cancel=clearTimeout }) {
-    let scope;
-    const eligible=()=>authorized()&&visible()&&online();
-    function leave(){
-      const old=scope;
-      scope=undefined;
-      if(!old)return;
-      old.abort.abort();
-      for(const drop of old.resources.values())try{drop()}catch{}
-      old.resources.clear();
-    }
-    function enter(view){
-      if(!view||!eligible()){leave();return}
-      if(scope?.view===view)return scope;
-      leave();
-      const current=scope={view,abort:new AbortController(),resources:new Map()};
-      current.valid=()=>current===scope&&eligible();
-      current.own=(name,drop)=>{
-        if(!current.valid()||current.resources.has(name)){drop();return false}
-        current.resources.set(name,drop);return true
-      };
-      current.later=(name,wait,fn)=>{
-        if(!current.valid()||current.resources.has(name))return;
-        const id=schedule(()=>{current.resources.delete(name);if(current.valid())fn()},wait);
-        current.own(name,()=>cancel(id))
-      };
-      return current
-    }
-    return {enter,leave,current:()=>scope?.valid()?scope:undefined,foreground:()=>!!scope?.valid()}
+  const createBackgroundActivityManager=(()=>{
+'use strict';
+// UNIVERSAL APPLICATION BACKGROUND ACTIVITY POLICY
+// The runtime creates one instance per trusted authorization scope.
+// App metadata cannot create a scope or acquire a background capability.
+const modes = Object.freeze(['foreground','on-demand','scheduled','event-driven','notifications-only','background']);
+function register(id) {
+  if(typeof id!=='string'||!id.trim()||id.length>120) throw Error('APPLICATION_ID');
+  return Object.freeze({id,mode:modes[0],background:false});
+}
+function createBackgroundActivityManager({authorized,visible,online,schedule=setTimeout,cancel=clearTimeout,attribute=()=>{}}) {
+  let scope;
+  const eligible=()=>authorized()===true&&visible()===true&&online()===true;
+  function leave(){
+    const old=scope;scope=undefined;
+    if(!old)return;
+    old.abort.abort();
+    for(const drop of old.resources.values())try{drop()}catch{}
+    old.resources.clear();
+    old.requests.clear()
   }
+  function enter(view){
+    if(!view||!eligible()){leave();return}
+    if(scope?.view===view)return scope;
+    leave();
+    const current=scope={view,policy:register(view),abort:new AbortController(),resources:new Map(),requests:new Map()};
+    current.valid=()=>current===scope&&eligible();
+    current.own=(name,drop)=>{
+      if(!current.valid()||current.resources.has(name)){drop();return false}
+      current.resources.set(name,drop);return true
+    };
+    current.later=(name,wait,fn)=>{
+      if(!current.valid()||current.resources.has(name))return;
+      const id=schedule(()=>{current.resources.delete(name);if(current.valid())fn()},wait);
+      current.own(name,()=>cancel(id))
+    };
+    current.run=(name,operation)=>{
+      if(!current.valid())return Promise.reject(Error('INACTIVE'));
+      if(current.requests.has(name))return current.requests.get(name);
+      const p=Promise.resolve().then(()=>{
+        if(!current.valid())throw Error('INACTIVE');
+        attribute(view,name);
+        return operation(current.abort.signal)
+      }).then(value=>{if(!current.valid())throw Error('STALE');return value})
+        .finally(()=>current.requests.delete(name));
+      current.requests.set(name,p);return p
+    };
+    return current
+  }
+  return {enter,leave,current:()=>scope?.valid()?scope:undefined,foreground:()=>!!scope?.valid(),allowBackground:()=>false}
+}
 
+return createBackgroundActivityManager})();
   function boot(document) {
     if(!sessionReady())return null;
     const outlet = document.querySelector('#hud-screen');
@@ -1168,16 +1213,27 @@
       const shell = outlet.querySelector('#hud-youtube-player');
       const api = globalThis.jarvisYouTube;
       if (!shell || !api?.createPlayerController) { youtubeState.playerStatus = 'Embedded playback is unavailable in this browser.'; const status = outlet.querySelector('#hud-youtube-player-status'); if (status) status.textContent = youtubeState.playerStatus; return; }
+      const playback=activity.current();if(!playback?.valid())return;
       youtubePlayer = api.createPlayerController({ document, window: globalThis, container: shell, onStateChange: (event) => {
+        if(!playback.valid())return;
         youtubeState.playerStatus = event.detail || event.state;
         const status = outlet.querySelector('#hud-youtube-player-status'); if (status) status.textContent = youtubeState.playerStatus;
         if (event.state === 'ready') { if (youtubeState.resumeAt > 0) youtubePlayer?.seek(youtubeState.resumeAt); }
         if (event.state === 'playing') {
           if (!youtubeRecordedStart) { youtubeRecordedStart = true; void youtube.record({ ...youtubeState.current, positionSeconds: youtubePlayer?.position() || 0, watchSeconds: youtubePlayer?.position() || 0, durationSeconds: youtubePlayer?.duration() || 0, incrementView: true, kind: youtubeState.current?.kind === 'short' || youtubeState.section === 'shorts' ? 'short' : 'video' }).catch(() => {}); }
-          if (!youtubeProgressTimer) youtubeProgressTimer = setInterval(() => { void saveYoutubeProgress(); }, 15_000);
+          if (!youtubeProgressTimer) youtubeProgressTimer = setInterval(() => {
+            if(!playback.valid()){clearYoutubeProgress();return}
+            void playback.run('playback-progress',saveYoutubeProgress).catch(()=>{})
+          }, 15_000);
         } else if (event.state === 'paused' || event.state === 'ended' || event.state === 'error') { clearYoutubeProgress(); void saveYoutubeProgress(); }
       } });
       if (globalThis.JarvisVisualDelivery) youtubePlayer = globalThis.JarvisVisualDelivery.mediaAdapter(youtubePlayer);
+      const player=youtubePlayer;
+      if(!playback.own(player,()=>{
+        if(player!==youtubePlayer)return;
+        clearYoutubeProgress();player.close();youtubePlayer=null;
+        youtubeState.current=null;youtubeRecordedStart=false;
+      }))return;
       void youtubePlayer.load(video.videoId);
     };
     const loadYoutubeSection = async (section = youtubeState.section, append = false) => {
@@ -1495,6 +1551,7 @@
       const next=activity.foreground()&&!['welcome','menu','detail'].includes(screen);
       // Warm the Media shortcuts once on entry, without an idle timer.
       const entering=screen==='menu'&&!menuEntered;
+      if(menuEntered&&screen!=='menu')catalogSync.cancelPending();
       menuEntered=screen==='menu';
       if(entering&&!next&&!catalogActive&&activity.foreground()){
         catalogActive=true;
@@ -1534,6 +1591,12 @@
             if(connectView.app===app&&connectView.busy){connectView.generation++;connectView.busy=false;connectView.app=''}
             const google=googleAppViews[app];
             if(google?.busy){google.operation++;google.busy=false;google.initialized=false}
+          }
+          if(state.screen==='chat'&&chatBusy){
+            chatRequestGeneration++;
+            chatBusy=false;
+            pendingChatMessage='';
+            weatherClient?.clear();
           }
           if(state.screen==='youtube')leaveYoutubePlayer();
           if(googleConnectorState.restoring&&!googleConnectorState.busy)googleConnectorState.restoring=false;
@@ -1796,8 +1859,9 @@
           const statusCheck = !evaluation && (isGoogleStatusRequest(pendingMessage) || (lastGoogleStatusCheck && isGoogleStatusFollowUp(pendingMessage)));
           if (!statusCheck && !stagingChat?.ready && chatAuthorization) {
             chatBusy = true; chatStatus = 'CONNECTING - RESTORING OWNER SESSION'; render(hud.snapshot());
-            const restored = await chatAuthorization.ensureReady(); stagingChat = chatAuthorization.client; chatBusy = false;
+            const restored = await chatAuthorization.ensureReady();
             if(!chatView.valid()||!currentRequest())return;
+            stagingChat = chatAuthorization.client; chatBusy = false;
             if (!restored || !stagingChat?.ready) { render(hud.snapshot()); return; }
           }
           if (!statusCheck && !stagingChat?.ready) { chatStatus = 'DISCONNECTED · COMPLETE COMPANION UNLOCK TO CONNECT'; render(hud.snapshot()); return; }
@@ -1822,7 +1886,8 @@
               const reply = conversationMemory.recap(); appendConversation('glm', { role: 'user', text: message, kind: 'recap' }, { role: 'assistant', text: reply, kind: 'recap' });
               clearChatTransport(); chatStatus = `SESSION RECAP · ${Date.now() - startedAt} MS`;
             } else if (statusCheck) {
-              const reply = googleConnectors?.paired() ? String(await googleConnectors.runCommand('__JARVIS_GOOGLE_CONNECTIVITY_TEST_V1__')) : 'Google Apps needs phone approval for this glasses session. Open Connect Apps, then approve the short-lived read-only device request on your phone.';
+              const reply = googleConnectors?.paired() ? String(await googleConnectors.runCommand('__JARVIS_GOOGLE_CONNECTIVITY_TEST_V1__',{signal:chatView.abort.signal})) : 'Google Apps needs phone approval for this glasses session. Open Connect Apps, then approve the short-lived read-only device request on your phone.';
+              if(!chatView.valid()||!currentRequest())return;
               appendConversation('glm', { role: 'user', text: message, kind: 'google' }, { role: 'assistant', text: reply, kind: 'google' });
               conversationMemory.recordGoogle(directGoogleApp || 'apps', googleConnectors?.paired() ? 'completed' : 'requested');
               lastGoogleStatusCheck = true;
@@ -1831,9 +1896,11 @@
               const app=(directGoogleApp||lastGoogleApp||'').replace(/^google-/,'');if(app)chatReadApps.add(app==='docs'?'documents':app);
               // Provider login and grant management remain phone-only. The
               // glasses use an already approved, short-lived device capability.
-              const googleResult = googleConnectors?.paired() ? await googleConnectors.runCommand(googleMessage) : 'Connect Google Apps from the JARVIS menu, then approve this glasses session on your phone before asking that read-only request.';
-              const reply = googleResult?.analysis && stagingChat?.analyzeDocument ? await stagingChat.analyzeDocument(googleResult.analysis.instruction, googleResult.analysis.text) : (typeof googleResult === 'string' ? googleResult : googleResult.content);
+              const googleResult = googleConnectors?.paired() ? await googleConnectors.runCommand(googleMessage,{signal:chatView.abort.signal}) : 'Connect Google Apps from the JARVIS menu, then approve this glasses session on your phone before asking that read-only request.';
+              if(!chatView.valid()||!currentRequest())return;
+              const reply = googleResult?.analysis && stagingChat?.analyzeDocument ? await stagingChat.analyzeDocument(googleResult.analysis.instruction, googleResult.analysis.text,{signal:chatView.abort.signal}) : (typeof googleResult === 'string' ? googleResult : googleResult.content);
               if(!currentRequest())return;
+              if(!chatView.valid()||!currentRequest())return;
               appendConversation('glm', { role: 'user', text: message, kind: 'google' }, { role: 'assistant', text: reply, kind: 'google' });
               if (directGoogleApp) lastGoogleApp = directGoogleApp;
               const routing = googleResult?.routing;
@@ -1843,11 +1910,12 @@
               conversationMemory.recordGoogle(directGoogleApp || lastGoogleApp, googleResult?.analysis ? 'completed' : typeof googleResult === 'string' ? 'completed' : googleResult?.status);
               clearChatTransport(); chatStatus = googleConnectors?.paired() ? `GOOGLE APPS · READ-ONLY · ${Date.now() - startedAt} MS` : 'GOOGLE APPS NOT CONNECTED · NO GOOGLE REQUEST WAS SENT';
             } else {
-              const reply = await stagingChat.send(message, history, { evaluation });if(!currentRequest())return; appendConversation(conversation, { role: 'user', text: message }, { role: 'assistant', text: reply }); conversationMemory.recordChat(message, reply, conversation); clearChatTransport(); chatStatus = evaluation ? `GRANITE 4.0 H MICRO · ${Date.now() - startedAt} MS · RETURN TO GLM` : `GLM-4.7-FLASH · ${Date.now() - startedAt} MS`;
+              const reply = await stagingChat.send(message, history, { evaluation, signal:chatView.abort.signal });if(!chatView.valid()||!currentRequest())return; appendConversation(conversation, { role: 'user', text: message }, { role: 'assistant', text: reply }); conversationMemory.recordChat(message, reply, conversation); clearChatTransport(); chatStatus = evaluation ? `GRANITE 4.0 H MICRO · ${Date.now() - startedAt} MS · RETURN TO GLM` : `GLM-4.7-FLASH · ${Date.now() - startedAt} MS`;
             }
           }
           catch (error) {
             if (!currentRequest()) return;
+            if (!chatView.valid()) return;
             rememberChatTransport(error);
             if (activeGoogleOperation && error?.status !== 401 && error?.status !== 409) lastGoogleOperation = activeGoogleOperation;
             if (error?.status === 401 || error?.status === 409) { conversations.glm = []; conversations.granite = []; visibleTranscript.clear(); chatScrollPositions.glm = 0; chatScrollPositions.granite = 0; conversationMemory.clear(); lastGoogleApp = ''; lastGmailSubjects = []; lastGoogleOperation = null; lastGoogleStatusCheck = false; }
@@ -1865,7 +1933,7 @@
             else if (error?.status === 403 || error?.category === 'origin-denied') chatStatus = 'CHAT REQUEST DENIED BY STAGING POLICY · RELOAD, THEN RETRY';
             else chatStatus = statusCheck ? 'GOOGLE APPS STATUS COULD NOT BE VERIFIED · UNLOCK OR RECONNECT, THEN RETRY' : useGoogleApps ? 'GOOGLE APPS READ COULD NOT BE COMPLETED · RETRY WHEN READY' : /conversation context is (?:invalid|too large)/i.test(error?.message || '') ? 'CHAT CONTEXT WAS RESET SAFELY · RETRY YOUR MESSAGE' : /chat expired|could not reach authenticated staging chat/i.test(error?.message || '') ? 'CHAT CONNECTION EXPIRED OR UNAVAILABLE · UNLOCK OR RETRY' : error?.message?.includes('timed out') ? 'ERROR · AI RESPONSE TIMED OUT · RETRY ONCE' : error?.category === 'invalid-response' ? 'CHAT RESPONSE WAS INVALID · RETRY ONCE' : 'ERROR · AUTHENTICATED CHAT IS TEMPORARILY UNAVAILABLE';
             retryChatMessage = message;
-          } finally { if (currentRequest()) { pendingChatMessage = ''; chatBusy = false; render(hud.snapshot()); } }
+          } finally { if (currentRequest()) { pendingChatMessage = ''; chatBusy = false; if(chatView.valid())render(hud.snapshot()); } }
         });
         const granite = make('button', 'action', 'TEST GRANITE · 2 REQUEST MAX'); granite.type = 'button'; granite.disabled = !stagingChat?.ready || chatBusy; granite.hidden = !stagingChat?.ready; granite.addEventListener('click', () => { send.dataset.evaluation = 'granite'; send.click(); });
         const returnToGlm = make('button', 'action', 'RETURN TO GLM'); returnToGlm.type = 'button'; returnToGlm.disabled = chatBusy; returnToGlm.addEventListener('click', () => { visibleConversation = 'glm'; chatStatus = stagingChat?.ready ? 'GLM-4.7-FLASH · CONNECTED · AUTHORIZED STAGING CHAT' : chatStatus; render(hud.snapshot()); });
@@ -2031,8 +2099,10 @@
       globalThis.addEventListener?.('focus',()=>void sync.check());
     }
     const suspendApps=()=>{
+      if(sessionReady()&&youtubePlayer?.active)void saveYoutubeProgress();
       activity.leave();
       if(catalogActive){catalogActive=false;catalogSync?.clear(true)}
+      else if(menuEntered){menuEntered=false;catalogSync?.cancelPending()}
     };
     const resumeApps=()=>{
       if(sessionReady()&&!activity.foreground()&&!document.hidden&&globalThis.navigator?.onLine!==false)render(hud.snapshot())

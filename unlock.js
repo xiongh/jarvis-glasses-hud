@@ -846,7 +846,7 @@ function mountLocalCheck(doc){
    if(disabledProfile)return;
    try{if(localStorage.getItem(stopKey))return endProfile()}catch{return}
    if(!Number.isSafeInteger(p.sampleEnd)||p.sampleEnd<=p.issued||p.sampleEnd-p.issued>604800000||
-      !Number.isSafeInteger(p.sampleCheck)||p.sampleCheck<1||p.sampleCheck>3333||
+      !Number.isSafeInteger(p.sampleCheck)||p.sampleCheck<1||p.sampleCheck>3749||
       (windowEnd&&windowEnd!==p.sampleEnd)||p.sampleCheck<=checkNumber){
      if(windowEnd)endProfile();
      return
@@ -876,7 +876,7 @@ function mountLocalCheck(doc){
    if(ticket!==epoch||!running()||active||intent||Date.now()<restrictedUntil)return;
    manual.disabled=start.disabled=false;
    if(!allowed()){
-     phase=(warning?'Budget warning. ':'')+'Select a camera action.';render()
+     phase=(warning||'')+'Select a camera action.';render()
    }
    if(doc.activeElement===doc.body)start.focus({preventScroll:true})
  }
@@ -939,12 +939,12 @@ function mountLocalCheck(doc){
    const p=result.localCamera;
    if(!p)return invalidate('AUTH-MISSING Check Phone Hub.');
    if(p.stopped===true)return invalidate('Access stopped. Camera off.');
-   if(Number.isInteger(p.bp)&&p.bp>=8000){
+   if(Number.isInteger(p.bp)&&p.bp>=9000){
      if(windowEnd)endProfile();
      restrictedUntil=Date.now()+60000;
-     return invalidate(p.bp>=9000?'Budget stop. Camera off.':'Budget restricted. Camera off.');
+     return invalidate('Budget stop. Camera off.');
    }
-   if(!visible()||disabled||!p||!/^[a-f0-9]{40}$/.test(build)||p.build!==build||p.nonce!==request.nonce||Math.abs(Date.now()-p.issued)>3000||Date.now()>=p.until||p.allowed!==true||p.stopped!==false||!Number.isInteger(p.bp)||p.bp<0||p.bp>=8000||
+   if(!visible()||disabled||!p||!/^[a-f0-9]{40}$/.test(build)||p.build!==build||p.nonce!==request.nonce||Math.abs(Date.now()-p.issued)>3000||Date.now()>=p.until||p.allowed!==true||p.stopped!==false||!Number.isInteger(p.bp)||p.bp<0||p.bp>=9000||
       !/^[a-f0-9]{64}$/.test(p.binding)||!Number.isSafeInteger(p.until)||!Number.isSafeInteger(p.issued)||
       p.until>result.expiresAt*1000||p.until<=p.issued||p.until-p.issued>3000||
       !/^[0-9a-f]{64}$/.test(p.renewal)||(pinned&&pinned!==p.binding))return invalidate('AUTH-INVALID Camera off.');
@@ -966,8 +966,8 @@ function mountLocalCheck(doc){
      idle(epoch)
    };
    expire();
-   warning=p.bp>=7000;
-   phase=warning?'Budget warning. Camera permitted.':'Camera permitted.';render();
+   warning=p.bp>=8000?'Strong budget warning. ':p.bp>=7000?'Budget warning. ':'';
+   phase=warning+'Camera permitted.';render();
    if(request.intent&&intent===request.intent){
      const action=intent;intent=null;
      if(!running()||!allowed()||performance.now()-action.at>=4000||Date.now()-action.wall>=4000)
