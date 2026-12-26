@@ -911,6 +911,7 @@ function mountLocalCheck(doc){
 
  }
  function invalidate(reason){
+   stopLocal?.();
    reference.clear();
    if(intent)note.textContent='Camera off.';
    epoch++;clearTimeout(alarm);lease=null;renewal=undefined;
@@ -978,6 +979,7 @@ function mountLocalCheck(doc){
  function emergency(){if(windowEnd)endProfile();disabled=true;invalidate();lock.click()}
  const activate=async (e,single=false)=>{
    if(!e.isTrusted||active||intent||!running()||start.disabled||Date.now()<restrictedUntil)return;
+   stopLocal?.();
    beginSample(single);
    if(allowed()&&Math.min(lease.until-performance.now(),lease.wall-Date.now())>1800)
      return capture(single);
@@ -1048,6 +1050,79 @@ function mountLocalCheck(doc){
      else if(reason&&!active&&!disabled&&attempt===attempts&&visible())note.textContent=message;
    }
  };
+ // Staging-only capability check. Two in-page endpoints. Never accept a peer,
+ // address, media or session data. This cannot enroll or authorize a desktop.
+ let stopLocal;
+ const localTest=doc.createElement('button');
+ localTest.textContent='Check local link';
+ localTest.style.cssText=manual.style.cssText;
+ panel.appendChild(localTest);controls.push(localTest);
+ localTest.onclick=async e=>{
+   if(!e.isTrusted||stopLocal||!running()||active||requested||intent||Date.now()<restrictedUntil)return;
+   if(typeof RTCPeerConnection!=='function'||typeof RTCDataChannel!=='function'){
+     note.textContent='L1 Data channel unavailable.';return
+   }
+   const peers=[],ticket=epoch,started=performance.now();
+   let done=false,timer,stage='L2 Cannot open local link.';
+   function finish(text){
+     if(done)return;
+     done=true;clearTimeout(timer);stopLocal=undefined;
+     for(const p of peers){p.ondatachannel=p.onicecandidate=null;try{p.close()}catch{}}
+     localTest.removeAttribute('aria-busy');
+     if(text&&ticket===epoch&&running()&&!active&&!requested&&!intent)note.textContent=text
+   }
+   stopLocal=()=>finish('Camera off.');
+   localTest.setAttribute('aria-busy','true');
+   note.textContent='Local check. No camera.';
+   timer=setTimeout(()=>finish(stage),6000);
+   const make=()=>{const p=new RTCPeerConnection({iceServers:[],iceCandidatePoolSize:0});peers.push(p);return p};
+   const valid=()=>!done&&ticket===epoch&&running()&&!active&&!requested&&!intent&&performance.now()-started<6000;
+   try{
+     const a=make(),b=make(),q=a.createDataChannel('test');
+     const payload='x'.repeat(88000);
+     b.ondatachannel=ev=>{
+       const c=ev.channel;
+       c.onmessage=m=>{
+         if(!valid()||m.data!==payload)return finish(stage);
+         try{c.send('ok')}catch{finish(stage)}
+       }
+     };
+     q.onerror=()=>finish(stage);
+     q.onopen=()=>{
+       stage='L5 Data test failed.';
+       try{if(!valid()||a.sctp?.maxMessageSize<90000)return finish(stage);q.send(payload)}catch{finish(stage)}
+     };
+     q.onmessage=m=>finish(valid()&&m.data==='ok'?'L0 Device echo OK. PC untested.':stage);
+     const exchange=async(p,d,description)=>{
+       if(!valid())throw Error();
+       await p.setLocalDescription(description);
+       if(!valid())throw Error();
+       const {type,sdp}=p.localDescription;
+       await d.setRemoteDescription({type,sdp:sdp.split('\r\n').filter(l=>!/^a=(?:candidate:|end-of-candidates)/i.test(l)).join('\r\n')});
+       if(!valid())throw Error()
+     };
+     const candidates=[[],[]];
+     for(const [i,p] of peers.entries()){
+       p.onicecandidate=({candidate:c})=>{
+         if(!valid()||!c||c.type!=='host'||c.protocol!=='udp'||!(/^[0-9a-f-]{36}\.local$/i.test(c.address)))return;
+         if(candidates[i].length<6)candidates[i].push(c);
+         send()
+       }
+     }
+     let ready=false;
+     function send(){
+       if(!ready||!valid())return;
+       for(const i of [0,1])for(const c of candidates[i].splice(0)){
+         stage='L4 Local peer unreachable.';
+         peers[1-i].addIceCandidate(c).catch(()=>finish(stage))
+       }
+     }
+     await exchange(a,b,await a.createOffer());
+     await exchange(b,a,await b.createAnswer());
+     stage='L3 No private host candidate.';ready=true;send()
+   }catch{finish(stage)}
+ };
+
  start.onclick=e=>activate(e);
  manual.onclick=e=>activate(e,true);
  doc.addEventListener('jarvis-session-locked',()=>{if(windowEnd)endProfile()});
