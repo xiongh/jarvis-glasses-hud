@@ -1054,7 +1054,7 @@ function mountLocalCheck(doc){
  // address, media or session data. This cannot enroll or authorize a desktop.
  let stopLocal;
  const localTest=doc.createElement('button');
- localTest.textContent='Check local link';
+ localTest.textContent='Check LAN + STUN';
  localTest.style.cssText=manual.style.cssText;
  panel.appendChild(localTest);controls.push(localTest);
  localTest.onclick=async e=>{
@@ -1062,21 +1062,44 @@ function mountLocalCheck(doc){
    if(typeof RTCPeerConnection!=='function'||typeof RTCDataChannel!=='function'){
      note.textContent='L1 Data channel unavailable.';return
    }
+   // Explicit, sensor-free device check. STUN receives only normal network
+   // metadata. Never retain the mapped address or exchange it with a peer.
    const peers=[],ticket=epoch,started=performance.now();
-   let done=false,timer,stage='L2 Cannot open local link.';
+   let done=false,timer,stage='L2 Cannot open local link.',checking=false,localCode;
    function finish(text){
+     if(done||checking)return;
+     if(!text||!running()||ticket!==epoch||active||requested||intent)return closeCheck();
+     checking=true;localCode=text.slice(0,2);
+     clearTimeout(timer);
+     for(const p of peers.splice(0)){p.ondatachannel=p.onicecandidate=null;try{p.close()}catch{}}
+     const result=code=>closeCheck(localCode+' / '+code+' · PC untested.');
+     note.textContent=localCode+' · Checking STUN...';
+     timer=setTimeout(()=>result('S3'),4500);
+     try{
+       const p=new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'}],iceCandidatePoolSize:0});
+       peers.push(p);
+       p.onicecandidate=({candidate:c})=>{
+         if(done)return;
+         if(!c)return result('S2');
+         if(c.type==='srflx'&&c.protocol==='udp'&&/^[0-9.]+$/.test(c.address)&&c.port>1023)return result('S0')
+       };
+       p.createDataChannel('check');
+       p.setLocalDescription().catch(()=>result('S1'))
+     }catch{result('S1')}
+   }
+   function closeCheck(text){
      if(done)return;
      done=true;clearTimeout(timer);stopLocal=undefined;
      for(const p of peers){p.ondatachannel=p.onicecandidate=null;try{p.close()}catch{}}
      localTest.removeAttribute('aria-busy');
      if(text&&ticket===epoch&&running()&&!active&&!requested&&!intent)note.textContent=text
    }
-   stopLocal=()=>finish('Camera off.');
+   stopLocal=()=>closeCheck('Camera off.');
    localTest.setAttribute('aria-busy','true');
    note.textContent='Local check. No camera.';
    timer=setTimeout(()=>finish(stage),6000);
    const make=()=>{const p=new RTCPeerConnection({iceServers:[],iceCandidatePoolSize:0});peers.push(p);return p};
-   const valid=()=>!done&&ticket===epoch&&running()&&!active&&!requested&&!intent&&performance.now()-started<6000;
+   const valid=()=>!done&&!checking&&ticket===epoch&&running()&&!active&&!requested&&!intent&&performance.now()-started<6000;
    try{
      const a=make(),b=make(),q=a.createDataChannel('test');
      const payload='x'.repeat(88000);
