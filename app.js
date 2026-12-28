@@ -429,7 +429,7 @@ const commands=[
  ['cancel','cancel',/cancel(?: that)?|stop|never mind|interrupt|be quiet/],
  ['pause','pause',/pause(?: conversation| listening)?/],
  ['resume','resume',/resume(?: conversation| listening)?/],
- ['repeat','repeat that',/repeat(?: that)?|say that again/],
+ ['repeat','repeat that',/repeat(?: that)?|say that again|explain (?:that|it) again/],
  ['menu','main menu',/(?:go to |open |show )?(?:the )?(?:main menu|home|jarvis menu)/],
  ['back','go back',/(?:go )?back|exit(?: vision)?/],
  ['next','next item',/next(?: item| option)?|move down/],
@@ -440,16 +440,16 @@ const commands=[
  ['snapshot','take a snapshot',/manual snapshot|(?:take |capture )?(?:a )?(?:photo|snapshot|picture)/],
  ['cameraOff','stop camera',/camera off|stop (?:the )?(?:camera|capture|vision)/],
  ['pc','check pc',/check (?:my )?(?:pc|desktop|computer)/],
- ['read','read this menu',/read (?:the |your )?(?:last )?(?:answer|reply)(?: aloud)?|read (?:this|the|that) (menu|document|text|label|page|sign|price|prices)(?: aloud| to me)?|read this|scan (?:the )?document/],
- ['price','how much is the chicken salad',/(?:how much (?:is|was)|what is the price of) (?:the )?([a-z][a-z' -]{0,50})/],
- ['cheapest','which item costs least',/which (?:one|item) (?:is (?:the )?cheapest|costs least)|what is the cheapest item/],
+ ['read','read this menu',/continue reading|read (?:the )?next part|read (?:the |your )?(?:last )?(?:answer|reply)(?: aloud)?|read (?:this|the|that) (menu|document|text|label|page|sign|price|prices)(?: aloud| to me)?|read this|scan (?:the )?document/],
+ ['price','how much is the chicken salad',/(?:how much (?:is|was)|what is the price of) (?:the )?((?!(?:this|that) card worth$)[a-z][a-z' -]{0,50})/],
+ ['cheapest','which item costs least',/which (?:one|item|dish) (?:is (?:the )?cheapest|costs least)|what is the cheapest item/],
  ['identify','what am I looking at',/what am i looking at|what is (?:this|that)|identify (?:this|that|the object)/],
- ['explain','explain what I am seeing',/explain what (?:i am seeing|you see)|what is this used for|how do i use this|help me fix this|what should i do next|summarize (?:this|that|the document)|what (?:pokemon|pokémon) card is this|what set is this from|is this a rare card|what makes this card valuable|what is the estimated market value|what (?:variant|condition) is (?:this|it)|describe (?:this|the scene|what you see)|tell me more(?: about (?:it|that))?/],
+ ['explain','explain what I am seeing',/explain what (?:i am seeing|you see)|what is this used for|how do i use this|help me (?:fix this|figure (?:this|it) out)|is (?:this|that) card valuable|how much is (?:this|that) card worth|what (?:objects|things) (?:are here|do you see)|where are (?:they|the objects)|what should i do next|summarize (?:this|that|the document)|what (?:pokemon|pokémon) card is this|what set is this from|is this a rare card|what makes this card valuable|what is the estimated market value|what (?:variant|condition) is (?:this|it)|describe (?:this|the scene|what you see)|tell me more(?: about (?:it|that))?/],
  ['change','what changed',/what (?:has )?changed|scene change/],
  ['board','analyze this board',/(?:analyze|analyse|read|scan) (?:this|the) (?:chess ?)?board(?: again)?|help me (?:play )?(?:chess|with this board game)/],
  ['color','I am playing white',/(?:i am|i'm) (?:playing )?(white|black)/],
  ['turn','black to move',/(white|black) to move/],
- ['best','what should I move next',/what should i move next|what is my best move|best move/],
+ ['best','what should I move next',/what should i move next|which move (?:is best|should i play)|what is my best move|best move/],
  ['why','why should I make that move',/why should i make that move|why is that move better|why that move/],
  ['threat','what is my opponent threatening',/what is my opponent (?:threatening|planning)/],
  ['mistake','did I make a mistake',/did i make a mistake/],
@@ -610,7 +610,26 @@ function installVoice(doc,hud){
  const talk=button('Talk'),run=button('Run text'),mute=button('Speech off'),cancel=button('Cancel'),lock=button('LOCK'),stop=button('Emergency Stop');
  grid.append(talk,run,mute,cancel,lock,stop);
  dialog.append(title,note,field,grid);doc.body.append(dialog);
- let audio=false,voice;
+ let audio=false,voice,reading;
+ function readReply(advance){
+  const line=doc.querySelector('.chat-log .chat-message:last-child.assistant');
+  if(!line?.isConnected||!line.textContent.startsWith('JARVIS: ')){reading=undefined;return 'No current JARVIS reply to read.'}
+  const answer=line.textContent.slice(8).trim();
+  if(!answer){reading=undefined;return 'No current reply.'}
+  if(advance&&(!reading||reading.line!==line||reading.answer!==answer)){
+   reading=undefined;return 'Say “Read your last reply” first.'
+  }
+  const rest=advance?answer.slice(reading.offset):answer;
+  if(!rest)return 'End of reply.';
+  let length=rest.length;
+  if(length>155){
+   const part=rest.slice(0,136);
+   length=Math.max(part.lastIndexOf(' '),part.lastIndexOf('\n'))+1;
+   if(length<55)length=/[\uD800-\uDBFF]/.test(part.at(-1))?135:136;
+  }
+  reading={answer,line,offset:answer.length-rest.length+length};
+  return rest.slice(0,length).trim()+(length<rest.length?' … Say “Continue reading.”':'')
+ }
  const stopCam=()=>{if(cam)doc.dispatchEvent(new Event('jarvis-cancel-camera'))};
  function control(id){
   if(id==='emergency')w.dispatchEvent(new Event('jarvis-emergency-stop'));
@@ -654,12 +673,8 @@ function installVoice(doc,hud){
   },
   vision(id,arg,phrase){
    if(!cam&&hud.snapshot().screen==='chat'){
-    if(id==='read'&&/^read (?:the |your )?(?:last )?(?:reply|answer)(?: aloud)?$/i.test(phrase)){
-     const line=doc.querySelector('.chat-log .chat-message:last-child.assistant');
-     if(!line||!line.isConnected||!line.textContent.startsWith('JARVIS: '))return 'No current JARVIS reply to read.';
-     const answer=line.textContent.slice(8).trim();
-     return answer.length>195?answer.slice(0,168)+'… More in chat.':answer||'No current reply.'
-    }
+    if(id==='read'&&/^(?:continue reading|read (?:the )?next part)$/i.test(phrase))return readReply(true);
+    if(id==='read'&&/^read (?:the |your )?(?:last )?(?:reply|answer)(?: aloud)?$/i.test(phrase))return readReply(false);
     if(id==='explain'&&/^(?:tell me more(?: about (?:it|that))?|what should i do next)$/i.test(phrase)){
      if(!doc.querySelector('.chat-log .chat-message:last-child.assistant'))return 'Wait for a reply first.';
      return ports.draft(phrase)
@@ -679,7 +694,7 @@ function installVoice(doc,hud){
   }};
  const ui={visible:()=>dialog.open,audio:()=>audio,show:t=>note.textContent=t,
   mode:t=>{title.textContent=t;talk.textContent=t==='Paused · mic off'?'Resume':t==='Mic off'||t.startsWith('Text only')?'Talk':'Interrupt'},
-  close(){note.textContent='';field.value='';audio=false;mute.textContent='Speech off';if(dialog.open)dialog.close()}};
+  close(){reading=undefined;note.textContent='';field.value='';audio=false;mute.textContent='Speech off';if(dialog.open)dialog.close()}};
  voice=conversation(w,ui,ports);
  function present(){
   if(!live()||doc.querySelector('dialog[open]'))return;
