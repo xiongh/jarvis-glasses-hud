@@ -436,22 +436,22 @@ const commands=[
  ['previous','previous item',/previous(?: item| option)?|move up/],
  ['select','select',/select(?: this| that| item)?|open selected item/],
  ['open','open vision',/(?:open|launch|go to|show me) (?:the )?(vision|camera|ai|ai chat|chat|apps|media|weather|youtube|slack|gmail|calendar|contacts|google docs|google calendar|google tasks|google apps|connect)/],
- ['focus','start camera',/start (?:the )?camera|intelligent focus|focus(?: here)?/],
+ ['focus','start camera',/start (?:the )?camera|intelligent focus|look again|focus(?: here)?/],
  ['snapshot','take a snapshot',/manual snapshot|(?:take |capture )?(?:a )?(?:photo|snapshot|picture)/],
  ['cameraOff','stop camera',/camera off|stop (?:the )?(?:camera|capture|vision)/],
  ['pc','check pc',/check (?:my )?(?:pc|desktop|computer)/],
- ['read','read this menu',/read (?:this|the|that) (menu|document|text|label|page|sign|price|prices)|read this|scan (?:the )?document/],
+ ['read','read this menu',/read (?:the |your )?(?:last )?(?:answer|reply)(?: aloud)?|read (?:this|the|that) (menu|document|text|label|page|sign|price|prices)(?: aloud| to me)?|read this|scan (?:the )?document/],
  ['price','how much is the chicken salad',/(?:how much (?:is|was)|what is the price of) (?:the )?([a-z][a-z' -]{0,50})/],
- ['cheapest','which item costs least',/which (?:one|item) (?:is cheapest|costs least)|what is the cheapest item/],
+ ['cheapest','which item costs least',/which (?:one|item) (?:is (?:the )?cheapest|costs least)|what is the cheapest item/],
  ['identify','what am I looking at',/what am i looking at|what is (?:this|that)|identify (?:this|that|the object)/],
- ['explain','explain what I am seeing',/explain what i am seeing|describe (?:this|the scene|what you see)|tell me more(?: about (?:it|that))?/],
+ ['explain','explain what I am seeing',/explain what (?:i am seeing|you see)|what is this used for|how do i use this|help me fix this|what should i do next|summarize (?:this|that|the document)|what (?:pokemon|pokémon) card is this|what set is this from|is this a rare card|what makes this card valuable|what is the estimated market value|what (?:variant|condition) is (?:this|it)|describe (?:this|the scene|what you see)|tell me more(?: about (?:it|that))?/],
  ['change','what changed',/what (?:has )?changed|scene change/],
- ['board','analyze this board',/(?:analyze|analyse|read|scan) (?:this|the) (?:chess)?board(?: again)?|help me (?:play )?(?:chess|with this board game)/],
+ ['board','analyze this board',/(?:analyze|analyse|read|scan) (?:this|the) (?:chess ?)?board(?: again)?|help me (?:play )?(?:chess|with this board game)/],
  ['color','I am playing white',/(?:i am|i'm) (?:playing )?(white|black)/],
  ['turn','black to move',/(white|black) to move/],
  ['best','what should I move next',/what should i move next|what is my best move|best move/],
  ['why','why should I make that move',/why should i make that move|why is that move better|why that move/],
- ['threat','what is my opponent threatening',/what is my opponent threatening/],
+ ['threat','what is my opponent threatening',/what is my opponent (?:threatening|planning)/],
  ['mistake','did I make a mistake',/did i make a mistake/],
  ['alternative','show me another option',/show me another option|another move/],
  ['help','voice help',/(?:voice )?help|what can i say/],
@@ -460,7 +460,7 @@ const commands=[
 function parse(text,score=1){
  const clarify={id:'clarify'};
  if(typeof text!=='string'||text.length>240||/[\x00-\x1f]/.test(text))return clarify;
- const normalized=text.trim().replace(/\s+/g,' ').replace(/[.?!]+$/,'').replace(/^(?:hey +)?jarvis[, :]+/i,'').replace(/^please /i,'').replace(/’/g,"'").replace(/\bwhat's\b/ig,'what is');
+ const normalized=text.trim().replace(/\s+/g,' ').replace(/[.?!]+$/,'').replace(/^(?:hey +)?jarvis[, :]+/i,'').replace(/^(?:please |(?:could|can|would) you (?:please )?(?=read |open |show |tell me |explain |take |stop |look |help |repeat |analy[sz]e ))/i,'').replace(/’/g,"'").replace(/\bwhat's\b/ig,'what is').replace(/\bi'm\b/ig,'i am');
  const urgent=['lock','emergency','stop','cancel','cameraOff'];
  for(const {id,match} of commands){
   const hit=match.exec(normalized);
@@ -483,7 +483,7 @@ function route(c,ports){
   return ports.navigate(c.id,c.arg.toLowerCase());
  case 'focus':case 'snapshot':case 'pc':return ports.prepare(c.id);
  case 'read':case 'price':case 'cheapest':case 'identify':case 'change':case 'explain':
-  return ports.vision(c.id,c.arg);
+  return ports.vision(c.id,c.arg,c.text);
  case 'board':case 'color':case 'turn':case 'best':case 'why':case 'threat':case 'mistake':case 'alternative':
   return ports.board(c.id,c.arg);
  case 'chat':return ports.draft(c.arg);
@@ -652,7 +652,19 @@ function installVoice(doc,hud){
    if(!b||b.disabled)return 'Control unavailable. Check Vision access.';
    voice.close();b.focus();b.scrollIntoView({block:'nearest'});return
   },
-  vision(id){
+  vision(id,arg,phrase){
+   if(!cam&&hud.snapshot().screen==='chat'){
+    if(id==='read'&&/^read (?:the |your )?(?:last )?(?:reply|answer)(?: aloud)?$/i.test(phrase)){
+     const line=doc.querySelector('.chat-log .chat-message:last-child.assistant');
+     if(!line||!line.isConnected||!line.textContent.startsWith('JARVIS: '))return 'No current JARVIS reply to read.';
+     const answer=line.textContent.slice(8).trim();
+     return answer.length>195?answer.slice(0,168)+'… More in chat.':answer||'No current reply.'
+    }
+    if(id==='explain'&&/^(?:tell me more(?: about (?:it|that))?|what should i do next)$/i.test(phrase)){
+     if(!doc.querySelector('.chat-log .chat-message:last-child.assistant'))return 'Wait for a reply first.';
+     return ports.draft(phrase)
+    }
+   }
    if(id==='change'&&cam)return doc.querySelector('[data-scene-status]')?.textContent.match(/Scene change|No clear change|First scene/i)?.[0]||'No current comparison.';
    return 'Desktop analysis is unavailable. No image sent.'
   },
@@ -662,6 +674,7 @@ function installVoice(doc,hud){
    if(hud.snapshot().screen!=='chat')navigate('open','ai');else voice.close();
    const input=doc.querySelector('input[aria-label="Message for JARVIS"]');
    if(!input||!live())return;
+   if(input.value.trim())return;
    input.value=text;input.dispatchEvent(new Event('input'));input.focus()
   }};
  const ui={visible:()=>dialog.open,audio:()=>audio,show:t=>note.textContent=t,
