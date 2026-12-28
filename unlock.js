@@ -1057,6 +1057,13 @@ function mountLocalCheck(doc){
  localTest.textContent='Check LAN + STUN';
  localTest.style.cssText=manual.style.cssText;
  panel.appendChild(localTest);controls.push(localTest);
+ start.id='voice-target-focus';manual.id='voice-target-snapshot';
+ note.dataset.sceneStatus='';
+ const voice=doc.createElement('button');voice.id='vision-voice';voice.type='button';voice.textContent='Voice';
+ voice.style.cssText=manual.style.cssText;
+ const group=doc.createElement('div');group.style.cssText='display:flex;gap:6px;align-items:center;justify-content:center';
+ localTest.replaceWith(group);voice.style.minWidth='110px';group.append(localTest,voice);controls.splice(controls.indexOf(localTest)+1,0,voice);
+ doc.addEventListener('jarvis-cancel-camera',()=>{if(active||requested||intent||stopLocal){invalidate('Camera off.');idle(epoch)}});
  localTest.onclick=async e=>{
    if(!e.isTrusted||stopLocal||!running()||active||requested||intent||Date.now()<restrictedUntil)return;
    if(typeof RTCPeerConnection!=='function'||typeof RTCDataChannel!=='function'){

@@ -421,10 +421,289 @@
     };
   }
 
+// Exact whole-utterance intents. Never dispatch arbitrary text as an action.
+const commands=[
+ ['stop','stop listening',/stop listening|end (?:the )?conversation|microphone off/],
+ ['lock','lock JARVIS',/lock(?: jarvis| the glasses)?/],
+ ['emergency','emergency stop',/emergency stop|stop everything/],
+ ['cancel','cancel',/cancel(?: that)?|stop|never mind|interrupt|be quiet/],
+ ['pause','pause',/pause(?: conversation| listening)?/],
+ ['resume','resume',/resume(?: conversation| listening)?/],
+ ['repeat','repeat that',/repeat(?: that)?|say that again/],
+ ['menu','main menu',/(?:go to |open |show )?(?:the )?(?:main menu|home|jarvis menu)/],
+ ['back','go back',/(?:go )?back|exit(?: vision)?/],
+ ['next','next item',/next(?: item| option)?|move down/],
+ ['previous','previous item',/previous(?: item| option)?|move up/],
+ ['select','select',/select(?: this| that| item)?|open selected item/],
+ ['open','open vision',/(?:open|launch|go to|show me) (?:the )?(vision|camera|ai|ai chat|chat|apps|media|weather|youtube|slack|gmail|calendar|contacts|google docs|google calendar|google tasks|google apps|connect)/],
+ ['focus','start camera',/start (?:the )?camera|intelligent focus|focus(?: here)?/],
+ ['snapshot','take a snapshot',/manual snapshot|(?:take |capture )?(?:a )?(?:photo|snapshot|picture)/],
+ ['cameraOff','stop camera',/camera off|stop (?:the )?(?:camera|capture|vision)/],
+ ['pc','check pc',/check (?:my )?(?:pc|desktop|computer)/],
+ ['read','read this menu',/read (?:this|the|that) (menu|document|text|label|page|sign|price|prices)|read this|scan (?:the )?document/],
+ ['price','how much is the chicken salad',/(?:how much (?:is|was)|what is the price of) (?:the )?([a-z][a-z' -]{0,50})/],
+ ['cheapest','which item costs least',/which (?:one|item) (?:is cheapest|costs least)|what is the cheapest item/],
+ ['identify','what am I looking at',/what am i looking at|what is (?:this|that)|identify (?:this|that|the object)/],
+ ['explain','explain what I am seeing',/explain what i am seeing|describe (?:this|the scene|what you see)|tell me more(?: about (?:it|that))?/],
+ ['change','what changed',/what (?:has )?changed|scene change/],
+ ['board','analyze this board',/(?:analyze|analyse|read|scan) (?:this|the) (?:chess)?board(?: again)?|help me (?:play )?(?:chess|with this board game)/],
+ ['color','I am playing white',/(?:i am|i'm) (?:playing )?(white|black)/],
+ ['turn','black to move',/(white|black) to move/],
+ ['best','what should I move next',/what should i move next|what is my best move|best move/],
+ ['why','why should I make that move',/why should i make that move|why is that move better|why that move/],
+ ['threat','what is my opponent threatening',/what is my opponent threatening/],
+ ['mistake','did I make a mistake',/did i make a mistake/],
+ ['alternative','show me another option',/show me another option|another move/],
+ ['help','voice help',/(?:voice )?help|what can i say/],
+ ['chat','ask JARVIS about stars',/(?:ask jarvis |ask |question )(.{2,210})/]
+].map(([id,example,re])=>Object.freeze({id,example,match:new RegExp('^(?:'+re.source+')$','i')}));
+function parse(text,score=1){
+ const clarify={id:'clarify'};
+ if(typeof text!=='string'||text.length>240||/[\x00-\x1f]/.test(text))return clarify;
+ const normalized=text.trim().replace(/\s+/g,' ').replace(/[.?!]+$/,'').replace(/^(?:hey +)?jarvis[, :]+/i,'').replace(/^please /i,'').replace(/’/g,"'").replace(/\bwhat's\b/ig,'what is');
+ const urgent=['lock','emergency','stop','cancel','cameraOff'];
+ for(const {id,match} of commands){
+  const hit=match.exec(normalized);
+  if(hit){
+   if(!urgent.includes(id)&&(!Number.isFinite(score)||score<0.85||score>1))return clarify;
+   return {id,arg:hit[1]||'',text:normalized};
+  }
+ }
+ if(!Number.isFinite(score)||score<0.85||score>1||/\b(?:lock|unlock|stop|authorize|confirm|approve|send|delete|buy|password|passcode|transfer|share|pay|open|cancel)\b/i.test(normalized))return clarify;
+ if(/^(?:what|where|when|who|how|why|can you explain|tell me about|explain|and what) .{2,200}$/i.test(normalized))
+  return {id:'chat',text:normalized,arg:normalized};
+ return clarify;
+}
+function route(c,ports){
+ if(!ports.live())return;
+ switch(c.id){
+ case 'stop':case 'cancel':case 'lock':case 'emergency':case 'cameraOff':case 'repeat':case 'pause':case 'resume':
+  return ports.control(c.id);
+ case 'menu':case 'back':case 'next':case 'previous':case 'select':case 'open':
+  return ports.navigate(c.id,c.arg.toLowerCase());
+ case 'focus':case 'snapshot':case 'pc':return ports.prepare(c.id);
+ case 'read':case 'price':case 'cheapest':case 'identify':case 'change':case 'explain':
+  return ports.vision(c.id,c.arg);
+ case 'board':case 'color':case 'turn':case 'best':case 'why':case 'threat':case 'mistake':case 'alternative':
+  return ports.board(c.id,c.arg);
+ case 'chat':return ports.draft(c.arg);
+ case 'help':return 'Say “Open Vision”, “Take a snapshot”, “Open chat” or “Stop listening”.';
+ default:return 'Please say one command, or use the Band.';
+ }
+}
+if(typeof module!=='undefined'&&module.exports)module.exports={commands,parse,route};
+// One visible session. Local engine only. A recognizer is never rearmed after denial,
+// interruption, backgrounding, lock, session loss, timeout or an ambiguous end event.
+function conversation(env,ui,ports){
+ let rec,epoch=0,halted=true,paused=false,last='',turn,limit,voice,quiet,deadline=0,speaking=false;
+ const live=()=>ports.live()&&ui.visible();
+ const clear=()=>{clearTimeout(turn);clearTimeout(limit);clearTimeout(quiet)};
+ function abort(){
+  epoch++;clear();halted=true;deadline=0;
+  const old=rec;rec=null;
+  if(old){old.onresult=old.onerror=old.onend=null;try{old.abort()}catch{}}
+  if(speaking){speaking=false;try{env.speechSynthesis.cancel()}catch{}}
+  ui.mode('Mic off')
+ }
+ function close(){abort();paused=false;last='';ui.close()}
+ const valid=key=>key===epoch&&live()&&!halted&&Date.now()<deadline;
+ function halt(message){abort();if(live())ui.show(message)}
+ function listen(key){
+  if(!valid(key)||speaking||rec)return;
+  let result;
+  try{
+   const r=new env.SpeechRecognition();
+   if(!('processLocally' in r))throw Error();
+   r.processLocally=true;if(r.processLocally!==true)throw Error();
+   r.lang='en-US';r.continuous=false;r.interimResults=false;r.maxAlternatives=2;
+   rec=r;
+   const current=()=>rec===r&&valid(key);
+   r.onresult=e=>{
+    if(!current()||result)return;
+    const list=e.results?.[e.resultIndex];
+    if(!list?.isFinal)return;
+    const a=list[0],b=list[1];
+    let c=parse(a?.transcript,Number(a?.confidence));
+    if(b&&Math.abs(a.confidence-b.confidence)<0.12&&a.transcript.trim().toLowerCase()!==b.transcript.trim().toLowerCase()&&!['lock','emergency','stop','cameraOff','cancel'].includes(c.id))c={id:'clarify'};
+    if(['lock','emergency','stop','cameraOff','cancel','pause'].includes(c.id)){abort();command(c);return}
+    result=c;
+    try{r.stop()}catch{halt('Input interrupted. Try again.')}
+   };
+   r.onerror=e=>{if(current())halt(e.error==='not-allowed'?'Microphone denied. Use text.':'Could not hear clearly. Use text or try again.')};
+   r.onend=()=>{
+    if(!current())return;
+    clearTimeout(turn);rec=null;ui.mode('Mic off');
+    if(!result)return halt('No speech heard. Select Talk to retry.');
+    command(result)
+   };
+   turn=setTimeout(()=>{if(current())halt('Listening ended. Select Talk to retry.')},12000);
+   ui.mode('Listening · 12s');r.start()
+  }catch{halt('Local speech unavailable. Use system dictation or text.')}
+ }
+ async function start(){
+  if(!live()||!halted)return;
+  paused=false;halted=false;const key=++epoch;
+  deadline=Date.now()+60000;limit=setTimeout(()=>{if(key===epoch)halt('Session ended. Mic off.')},60000);
+  ui.mode('Checking device');
+  try{
+   const R=env.SpeechRecognition;
+   if(!R||!('processLocally' in R.prototype)||typeof R.available!=='function'||await R.available({langs:['en-US'],processLocally:true})!=='available')throw Error();
+   if(valid(key))listen(key)
+  }catch{if(key===epoch)halt('Use the text field for system dictation. Local speech unavailable.')}
+ }
+ function reply(text,save=true){
+  if(!live()||!text)return;
+  if(save)last=text;
+  ui.show(text);
+  const key=epoch;
+  const again=()=>{if(valid(key))quiet=setTimeout(()=>listen(key),500)};
+  if(!ui.audio()){again();return}
+  try{
+   const synth=env.speechSynthesis;
+   voice=synth.getVoices().find(v=>v.localService===true&&/^en[-_]/i.test(v.lang));
+   if(!voice||!env.SpeechSynthesisUtterance)throw Error();
+   const u=new env.SpeechSynthesisUtterance(text.slice(0,200));
+   u.voice=voice;u.lang=voice.lang;
+   speaking=true;ui.mode('Speaking · mic off');
+   const finish=ok=>{if(key!==epoch||!speaking)return;clearTimeout(turn);speaking=false;ui.mode('Mic off');if(ok)again();else abort()};
+   u.onend=()=>finish(true);u.onerror=()=>finish(false);
+   turn=setTimeout(()=>{if(key===epoch)abort()},12000);
+   synth.speak(u)
+  }catch{if(speaking)abort();ui.mode('Text only · mic off');again()}
+ }
+ function command(c){
+  if(!live())return close();
+  if(paused&&!['resume','stop','cancel','emergency','lock','cameraOff'].includes(c.id))return ui.show('Paused. Choose Resume.');
+  const control=id=>{
+   if(id==='repeat'){reply(last||'Nothing to repeat.',false);return}
+   if(id==='pause'){abort();paused=true;ui.mode('Paused · mic off');ui.show('Paused. Choose Resume.');return}
+   if(id==='resume'){if(paused)return start();return 'Already active.'}
+   if(['lock','emergency','cameraOff','cancel'].includes(id))ports.control(id);
+   close()
+  };
+  const text=route(c,{...ports,control});
+  if(text)reply(text);
+ }
+ return {start,close,abort,submit(text){if(!live())return close();abort();command(parse(text))},paused:()=>paused}
+}
+function installVoice(doc,hud){
+ if(!doc?.createElement||!doc.querySelector||!globalThis.addEventListener||doc.getElementById('voice-session'))return;
+ const w=globalThis,cam=w.m23CameraCheck===true;
+ const live=()=>w.m23SessionActive?.()===true&&doc.body.dataset.jarvisSession==='authenticated'&&!doc.hidden&&doc.hasFocus()&&navigator.onLine&&w===top&&w.isSecureContext;
+ const make=(tag,label,css='')=>{const e=doc.createElement(tag);e.textContent=label;e.style.cssText=css;return e};
+ const button=label=>{const e=make('button',label,'color:#fff;background:#102732;border:1px solid #6bb2c8;border-radius:8px;min-height:43px;padding:5px 9px;font:600 17px system-ui');e.type='button';return e};
+ const open=cam?doc.getElementById('vision-voice'):button('Voice');
+ if(!open)return;
+ if(!cam){
+  const brand=doc.querySelector('.hud-header .online');if(!brand)return;
+  open.style.cssText='color:#adfaff;background:#061821;border:1px solid #46cdd4;border-radius:6px;font:bold 16px system-ui;padding:3px 10px';
+  brand.replaceWith(open)
+ }
+ const dialog=make('dialog','','margin:auto;width:min(92vw,510px);max-height:94dvh;background:#031016;border:2px solid #65cedc;color:white;border-radius:16px;padding:14px;overflow:auto;box-sizing:border-box;font:18px/1.2 system-ui');
+ dialog.id='voice-session';dialog.setAttribute('aria-label','JARVIS voice commands');
+ const title=make('div','Mic off','font-weight:700;color:#89fff2;font-size:20px');
+ const note=make('p','','margin:9px 0;min-height:2.5em;overflow-wrap:anywhere');
+ note.setAttribute('role','status');
+ const field=make('input','','color:white;background:#081923;border:1px solid #aaeaf4;border-radius:6px;font:18px system-ui;padding:8px;width:100%;box-sizing:border-box');
+ field.type='text';field.placeholder='Dictate or type a command';field.autocomplete='off';field.maxLength=240;field.spellcheck=false;field.setAttribute('aria-label','Voice command');
+ const grid=make('div','','display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:9px 0 0');
+ const talk=button('Talk'),run=button('Run text'),mute=button('Speech off'),cancel=button('Cancel'),lock=button('LOCK'),stop=button('Emergency Stop');
+ grid.append(talk,run,mute,cancel,lock,stop);
+ dialog.append(title,note,field,grid);doc.body.append(dialog);
+ let audio=false,voice;
+ const stopCam=()=>{if(cam)doc.dispatchEvent(new Event('jarvis-cancel-camera'))};
+ function control(id){
+  if(id==='emergency')w.dispatchEvent(new Event('jarvis-emergency-stop'));
+  else if(id==='lock')doc.getElementById('hud-lock')?.click();
+  else if(id==='cameraOff'||id==='cancel')stopCam()
+ }
+ function navigate(id,arg){
+  if(!live())return;
+  if(cam){
+   if(id==='menu'||id==='back'){voice.close();stopCam();location.replace(location.pathname+'#menu');location.reload();return}
+   return 'Return to the main menu first.'
+  }
+  if(['next','previous','select'].includes(id)){
+   const s=hud.snapshot();
+   if(!['menu','media-apps'].includes(s.screen))return 'Open the menu first.';
+   if(id==='select'&&s.screen==='menu'&&!s.item?.available)return 'That app is unavailable.';
+   voice.close();
+   if(id==='select')hud.select();else hud.move(id==='next'?1:-1);
+   return
+  }
+  if(id==='back'){voice.close();hud.back();return}
+  const target=({apps:'media',chat:'ai','ai chat':'ai',camera:'vision','google calendar':'calendar','google tasks':'tasks','google docs':'docs'})[arg]||arg;
+  const choices=hud.apps();
+  const child=choices.findIndex(a=>a.id===target||a.title?.toLowerCase()===target);
+  const index=MENU.findIndex(x=>x.available&&x.id===(child>=0?'media':target));
+  if(id!=='menu'&&index<0)return 'That app is not in your current menu.';
+  voice.close();
+  for(let i=0;i<3&&hud.snapshot().screen!=='menu';i++){
+   if(hud.snapshot().screen==='welcome')hud.select();else hud.back()
+  }
+  if(id==='menu'||hud.snapshot().screen!=='menu'||!live())return;
+  hud.move(index-hud.snapshot().selected);hud.select();
+  if(child>=0&&live()&&hud.snapshot().screen==='media-apps'&&hud.apps()[child]?.id===choices[child].id){hud.chooseMedia(child);hud.select()}
+ }
+ const ports={live,navigate,control,
+  prepare(id){
+   if(!cam)return 'Open Vision first. No camera or PC connection started.';
+   const b=doc.getElementById('voice-target-'+id);
+   if(!b||b.disabled)return 'Control unavailable. Check Vision access.';
+   voice.close();b.focus();b.scrollIntoView({block:'nearest'});return
+  },
+  vision(id){
+   if(id==='change'&&cam)return doc.querySelector('[data-scene-status]')?.textContent.match(/Scene change|No clear change|First scene/i)?.[0]||'No current comparison.';
+   return 'Desktop analysis is unavailable. No image sent.'
+  },
+  board(){return 'No verified board position. No move suggested.'},
+  draft(text){
+   if(cam)return 'Use AI Chat for a new question. No image sent.';
+   if(hud.snapshot().screen!=='chat')navigate('open','ai');else voice.close();
+   const input=doc.querySelector('input[aria-label="Message for JARVIS"]');
+   if(!input||!live())return;
+   input.value=text;input.dispatchEvent(new Event('input'));input.focus()
+  }};
+ const ui={visible:()=>dialog.open,audio:()=>audio,show:t=>note.textContent=t,
+  mode:t=>{title.textContent=t;talk.textContent=t==='Paused · mic off'?'Resume':t==='Mic off'||t.startsWith('Text only')?'Talk':'Interrupt'},
+  close(){note.textContent='';field.value='';audio=false;mute.textContent='Speech off';if(dialog.open)dialog.close()}};
+ voice=conversation(w,ui,ports);
+ function present(){
+  if(!live()||doc.querySelector('dialog[open]'))return;
+  note.textContent='Talk uses local speech for up to 1 minute. Camera and PC commands select a button. Pinch to start.';
+  dialog.showModal();talk.focus()
+ }
+ open.onclick=e=>{if(e.isTrusted)present()};
+ talk.onclick=e=>{if(!e.isTrusted)return;if(talk.textContent==='Interrupt')voice.abort();else voice.start()};
+ field.onfocus=()=>voice.abort();
+ run.onclick=e=>{if(e.isTrusted){const s=field.value;field.value='';voice.submit(s)}};
+ mute.onclick=e=>{if(e.isTrusted){voice.abort();audio=!audio;mute.textContent=audio?'Speech on':'Speech off'}};
+ cancel.onclick=()=>voice.submit('cancel');stop.onclick=()=>voice.submit('emergency stop');lock.onclick=()=>voice.submit('lock');
+ dialog.oncancel=()=>voice.close();
+ const end=()=>voice.close();
+ for(const e of ['pagehide','blur','offline','popstate','hashchange','jarvis-emergency-stop'])w.addEventListener(e,end);
+ for(const e of ['visibilitychange','freeze','jarvis-session-locked','jarvis-session-revoked'])doc.addEventListener(e,end);
+ doc.getElementById('hud-lock')?.addEventListener('click',end,true);
+ w.addEventListener('keydown',e=>{
+  if(!dialog.open||!live())return;
+  e.stopImmediatePropagation();
+  const k=navigationKey(e);
+  if(k==='Escape'||(k==='Backspace'&&e.target!==field)){e.preventDefault();voice.close();return}
+  if(e.target===field&&['ArrowLeft','ArrowRight','Backspace',' '].includes(k))return;
+  if(e.target===field&&k==='Enter'){e.preventDefault();if(!e.repeat&&e.isTrusted){const s=field.value;field.value='';voice.submit(s)}return}
+  if(!/^Arrow/.test(k))return;
+  e.preventDefault();
+  const list=[talk,field,run,mute,cancel,lock,stop],i=list.indexOf(doc.activeElement);
+  list[(i+list.length+(/Down|Right/.test(k)?1:-1))%list.length].focus()
+ },true);
+ return present
+}
+let presentVoice;
   const MENU = [
     { id: 'ai', title: 'AI', detail: 'Pair a separately hosted, least-privilege AI gateway to chat. No desktop JARVIS endpoint is exposed.', available: true },
     { id: 'vision', title: 'VISION', detail: 'Owner camera check. Access requires a current grant.', available: globalThis.JARVIS_AUTH_CONFIG?.enabled === true && globalThis.location?.origin === globalThis.JARVIS_AUTH_CONFIG.hudOrigin },
     { id: 'media', title: 'MEDIA', detail: 'Open JARVIS apps. Account connections and permissions are managed only from the JARVIS phone app.', available: true },
+    ...(globalThis.document?.createElement&&globalThis.JARVIS_AUTH_CONFIG?.enabled===true?[{id:'voice',title:'VOICE',available:true,detail:'Foreground commands'}]:[]),
     { id: 'settings', title: 'SETTINGS', detail: 'Connection mode is standalone. This build contains no JARVIS server address, credentials, or development controls.', available: false },
   ];
 
@@ -680,6 +959,7 @@
       if (state.screen === 'welcome') state = { ...state, screen: 'menu', selected: 0 };
       else if (state.screen === 'menu') {
         const item = MENU[state.selected];
+        if(item?.id==='voice'){presentVoice?.();return snapshot()}
         if(item?.id==='vision'&&item.available&&globalThis.document?.body?.dataset.jarvisSession==='authenticated'){
           location.hash='camera-check';location.reload();return snapshot()
         }
@@ -2217,6 +2497,7 @@ return createBackgroundActivityManager})();
       globalThis.history.replaceState(null,'',globalThis.location.pathname);
       hud.select()
     }
+    presentVoice=installVoice(document,hud);
     hud.render();
     return hud;
   }
@@ -2226,7 +2507,7 @@ return createBackgroundActivityManager})();
   // before the separate unlock event can cause HUD boot.
   if(!globalThis.m23CameraCheck)globalThis.JARVIS_STAGING_CHAT_AUTHORIZATION = createStagingChatAuthorization();
   if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded', () => {
-    if(window.m23CameraCheck===true)return;
+    if(window.m23CameraCheck===true){installVoice(document,null);return}
     registerHudUpdates(globalThis.navigator, globalThis, document);
     if (!sessionReady()) {
       const enter=()=>{if(sessionReady()){document.removeEventListener('jarvis-session-unlocked',enter);boot(document)}};
