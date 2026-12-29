@@ -586,6 +586,13 @@ function conversation(env,ui,ports){
  }
  return {start,close,abort,submit(text){if(!live())return close();abort();command(parse(text))},paused:()=>paused}
 }
+function activeHudPopup(doc){
+ return doc.querySelector('#voice-session[open]')||doc.querySelector('dialog[open]')||doc.querySelector('#hud-input-diagnostics:not([hidden])')
+}
+function popupKey(event){
+ if(['Select','NumpadEnter'].includes(event.key)||event.code==='NumpadEnter'||Number(event.keyCode||event.which)===23)return 'Enter';
+ return navigationKey(event)
+}
 function installVoice(doc,hud){
  if(!doc?.createElement||!doc.querySelector||!globalThis.addEventListener||doc.getElementById('voice-session'))return;
  const w=globalThis,cam=w.m23CameraCheck===true;
@@ -610,7 +617,19 @@ function installVoice(doc,hud){
  const talk=button('Talk'),run=button('Run text'),mute=button('Speech off'),cancel=button('Cancel'),lock=button('LOCK'),stop=button('Emergency Stop');
  grid.append(talk,run,mute,cancel,lock,stop);
  dialog.append(title,note,field,grid);doc.body.append(dialog);
- let audio=false,voice,reading;
+ let audio=false,voice,reading,restore;
+ function restorePosition(){
+  const prior=restore;restore=undefined;
+  if(!prior||!live())return;
+  if(prior.focus?.isConnected)prior.focus.focus({preventScroll:true});
+  for(const [el,left,top] of prior.scroll)if(el.isConnected){el.scrollLeft=left;el.scrollTop=top}
+ }
+ dialog.addEventListener('close',()=>{if(!dialog.open)restorePosition()});
+ dialog.style.overscrollBehavior='contain';
+ const guardScroll=e=>{
+  if(dialog.open&&(!e.target?.nodeType||!dialog.contains(e.target)||dialog.scrollHeight<=dialog.clientHeight))e.preventDefault()
+ };
+ for(const type of ['wheel','touchmove'])w.addEventListener(type,guardScroll,{capture:true,passive:false});
  function readReply(advance){
   const line=doc.querySelector('.chat-log .chat-message:last-child.assistant');
   if(!line?.isConnected||!line.textContent.startsWith('JARVIS: ')){reading=undefined;return 'No current JARVIS reply to read.'}
@@ -694,10 +713,17 @@ function installVoice(doc,hud){
   }};
  const ui={visible:()=>dialog.open,audio:()=>audio,show:t=>note.textContent=t,
   mode:t=>{title.textContent=t;talk.textContent=t==='Paused · mic off'?'Resume':t==='Mic off'||t.startsWith('Text only')?'Talk':'Interrupt'},
-  close(){reading=undefined;note.textContent='';field.value='';audio=false;mute.textContent='Speech off';if(dialog.open)dialog.close()}};
+  close(){reading=undefined;note.textContent='';field.value='';audio=false;mute.textContent='Speech off';if(dialog.open)dialog.close();restorePosition()}};
  voice=conversation(w,ui,ports);
  function present(){
-  if(!live()||doc.querySelector('dialog[open]'))return;
+  if(!live()||activeHudPopup(doc))return;
+  const focus=doc.activeElement,scroll=[];
+  const anchors=[focus,doc.querySelector('[aria-current="true"]'),doc.scrollingElement];
+  const seen=new Set();
+  for(let el of anchors)while(el&&!seen.has(el)){
+   seen.add(el);scroll.push([el,el.scrollLeft,el.scrollTop]);el=el.parentElement
+  }
+  restore={focus,scroll};
   note.textContent='Talk uses local speech for up to 1 minute. Camera and PC commands select a button. Pinch to start.';
   dialog.showModal();talk.focus()
  }
@@ -707,18 +733,26 @@ function installVoice(doc,hud){
  run.onclick=e=>{if(e.isTrusted){const s=field.value;field.value='';voice.submit(s)}};
  mute.onclick=e=>{if(e.isTrusted){voice.abort();audio=!audio;mute.textContent=audio?'Speech on':'Speech off'}};
  cancel.onclick=()=>voice.submit('cancel');stop.onclick=()=>voice.submit('emergency stop');lock.onclick=()=>voice.submit('lock');
- dialog.oncancel=()=>voice.close();
+ dialog.oncancel=e=>{e.preventDefault();voice.close()};
  const end=()=>voice.close();
  for(const e of ['pagehide','blur','offline','popstate','hashchange','jarvis-emergency-stop'])w.addEventListener(e,end);
  for(const e of ['visibilitychange','freeze','jarvis-session-locked','jarvis-session-revoked'])doc.addEventListener(e,end);
  doc.getElementById('hud-lock')?.addEventListener('click',end,true);
  w.addEventListener('keydown',e=>{
-  if(!dialog.open||!live())return;
+  if(!dialog.open)return;
   e.stopImmediatePropagation();
-  const k=navigationKey(e);
+  if(e.defaultPrevented||!live()){e.preventDefault();return}
+  const k=popupKey(e);
+  if(k==='Escape'&&e.repeat){e.preventDefault();return}
   if(k==='Escape'||(k==='Backspace'&&e.target!==field)){e.preventDefault();voice.close();return}
   if(e.target===field&&['ArrowLeft','ArrowRight','Backspace',' '].includes(k))return;
   if(e.target===field&&k==='Enter'){e.preventDefault();if(!e.repeat&&e.isTrusted){const s=field.value;field.value='';voice.submit(s)}return}
+  if(k==='Enter'||k===' '){
+   e.preventDefault();
+   const focused=doc.activeElement;
+   if(!e.repeat&&e.isTrusted&&dialog.contains(focused)&&focused.tagName==='BUTTON'&&!focused.disabled)focused.onclick?.(e);
+   return
+  }
   if(!/^Arrow/.test(k))return;
   e.preventDefault();
   const list=[talk,field,run,mute,cancel,lock,stop],i=list.indexOf(doc.activeElement);
@@ -2489,13 +2523,39 @@ return createBackgroundActivityManager})();
     };
     document.addEventListener('click', reportSessionActivity, true);
     document.addEventListener('input', reportSessionActivity, true);
+    let popupPress;
+    globalThis.addEventListener?.('keyup',event=>{if(popupKey(event)===popupPress)popupPress=undefined},true);
     const handleHudKeydown = (event) => {
       if(!sessionReady())return;
-      const key = navigationKey(event);
+      const popup=activeHudPopup(document);
+      if(!event.repeat)popupPress=undefined;
+      if(!popup&&popupPress&&event.repeat&&popupKey(event)===popupPress){
+        event.stopImmediatePropagation();event.preventDefault();return
+      }
+      const key=popup?popupKey(event):navigationKey(event);
+      if(popup&&key)popupPress=key;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape', 'Backspace'].includes(key)) reportSessionActivity(event);
+      if(popup?.id==='voice-session')return; // Voice owns capture, including events aimed at window.
+      const pdfDialog=popup?.matches('dialog[data-protected-pdf]')?popup:null;
+      if(popup&&!pdfDialog){
+        event.stopImmediatePropagation();
+        const choices=[...popup.querySelectorAll('button:not(:disabled):not([hidden])')];
+        const i=choices.indexOf(document.activeElement);
+        if(key==='Escape'||key==='Backspace'){
+          event.preventDefault();
+          if(!event.repeat)popup.querySelector('#jarvis-update-cancel,#hud-close-input-diagnostics')?.click();
+        }else if(/^Arrow/.test(key)||event.key==='Tab'){
+          event.preventDefault();
+          const step=/Up|Left/.test(key)||event.shiftKey?-1:1;
+          if(choices.length)choices[i<0?0:(i+step+choices.length)%choices.length].focus()
+        }else if(key==='Enter'||key===' '){
+          event.preventDefault();if(!event.repeat&&event.isTrusted)choices[i]?.click()
+        }
+        return
+      }
       if (handleUpdateControlsKey(event, document)) return;
-      const pdfDialog=document.activeElement?.closest?.('dialog[data-protected-pdf]');
       if(pdfDialog){
+        event.stopImmediatePropagation();
         const back=pdfDialog.querySelector(':scope > button'),reader=pdfDialog.querySelector('.universal-pdf-scroll');
         if((key==='Enter'||key===' ')&&document.activeElement?.matches('button')){event.preventDefault();if(!event.repeat)document.activeElement.click();}
         else globalThis.JarvisViewerShell.navigation({key,preventDefault:()=>event.preventDefault()},{reader:reader||back,controls:[...pdfDialog.querySelectorAll('button')].filter(button=>button!==(reader||back)),onBack:()=>back?.click()});
@@ -2520,7 +2580,12 @@ return createBackgroundActivityManager})();
       hud.handleKey(event);
     };
     bindHudKeyboard(globalThis.addEventListener ? globalThis : document, handleHudKeydown);
-    globalThis.addEventListener?.('popstate', () => { if(!sessionReady())return;const closePdf=googleAppViews[hud.snapshot().mediaAppId]?.closePdf;if(closePdf){closePdf();return;}if(youtubeState.current)leaveYoutubePlayer();hud.back(); });
+    globalThis.addEventListener?.('popstate', () => { if(!sessionReady())return;
+      const popup=activeHudPopup(document);
+      if(popup?.id==='voice-session')return;
+      if(popup&&!popup.matches('dialog[data-protected-pdf]')){popup.querySelector('#jarvis-update-cancel,#hud-close-input-diagnostics')?.click();return}
+      const closePdf=googleAppViews[hud.snapshot().mediaAppId]?.closePdf;if(closePdf){closePdf();return;}if(youtubeState.current)leaveYoutubePlayer();hud.back();
+    });
     if(globalThis.location?.hash==='#menu'&&sessionReady()&&hud.snapshot().screen==='welcome'){
       globalThis.history.replaceState(null,'',globalThis.location.pathname);
       hud.select()
