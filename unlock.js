@@ -23,7 +23,7 @@ if(typeof window!=='undefined'&&typeof location!=='undefined')Object.definePrope
     const controller = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 && typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), options.timeoutMs) : null;
     let response,data;
-    try { response = await fetchImpl(`${worker}${path}`, { method: options.method || 'POST', mode: 'cors', credentials: options.credentials || 'omit', cache: 'no-store', headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...(controller ? { signal: controller.signal } : {}), ...(body === undefined ? {} : { body: JSON.stringify(body || {}) }) }); data = await response.json().catch(() => ({})); }
+    try { response = await fetchImpl(`${worker}${path}`, { method: options.method || 'POST', mode: 'cors', credentials: options.credentials || 'omit', cache: path === '/v1/hud/session/status' && (!options.method || options.method === 'POST') && options.credentials === 'include' && options.headers?.['X-Jarvis-HUD'] === 'status' ? 'default' : 'no-store', headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...(controller ? { signal: controller.signal } : {}), ...(body === undefined ? {} : { body: JSON.stringify(body || {}) }) }); data = await response.json().catch(() => ({})); }
     catch (cause) { const error = new Error(controller?.signal.aborted ? 'JARVIS authorization check timed out.' : 'JARVIS authorization request could not be completed.'); error.cause = cause; throw error; }
     finally { if (timer !== null) clearTimeout(timer); }
     if (!response.ok) { const error = new Error(data.error || 'JARVIS approval request failed.'); error.status = response.status; const retryAfter = Number(response.headers?.get?.('Retry-After')); if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000; throw error; }
@@ -1057,13 +1057,483 @@ function mountLocalCheck(doc){
  localTest.textContent='Check LAN + STUN';
  localTest.style.cssText=manual.style.cssText;
  panel.appendChild(localTest);controls.push(localTest);
- start.id='voice-target-focus';manual.id='voice-target-snapshot';
+;(()=>{
+'use strict';
+// STUN never relays data. Only exchange public IPv4 reflexive ICE records on
+// the internet leg. Do not serialize host IPs, related addresses or credentials
+// outside the approved authenticated signaling session.
+function directSdp(sdp,route,remote){
+ const check=x=>{if(!x)throw Error('VISION_DESCRIPTOR_HELD')};
+ check((route==='lan'||route==='internet')&&typeof sdp==='string'&&sdp.length<8192&&
+   !/[^\x20-\x7e]/.test(sdp.replaceAll('\r\n','')));
+ const mdns=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.local$/i;
+ function publicV4(ip){
+   const oct=ip.split('.');
+   if(oct.length!==4||oct.some(v=>!/^([1-9]\d{0,2}|0)$/.test(v)||+v>255))return false;
+   const [a,b,c]=oct.map(Number);
+   return a>0&&a<224&&a!==10&&a!==127&&!(a===100&&b>=64&&b<=127)&&
+    !(a===169&&b===254)&&!(a===172&&b>=16&&b<=31)&&!(a===192&&(b===168||b===0||b===88&&c===99))&&
+    !(a===198&&(b===18||b===19||b===51&&c===100))&&!(a===203&&b===0&&c===113)
+ }
+ const lines=[];let count=0;
+ for(let line of sdp.split('\r\n')){
+   if(/^a=candidate:/i.test(line)){
+     const hit=/^a=candidate:(\d+) 1 udp (\d+) ([a-z0-9.-]+) (\d{4,5}) typ (host|srflx)(?: raddr ([0-9.]+) rport (\d+))?((?: (?:generation|network-id|network-cost) \d+| ufrag [a-z0-9+/]+)*)$/i.exec(line);
+     const ok=hit&&+hit[4]>1023&&+hit[4]<=65535&&(route==='lan'?
+       hit[5]==='host'&&mdns.test(hit[3])&&!hit[6]:
+       hit[5]==='srflx'&&publicV4(hit[3]));
+     if(!ok){check(!remote);continue}
+     if(route==='internet'){
+       if(remote)check(hit[6]==='0.0.0.0'&&hit[7]==='0');
+       line='a=candidate:'+hit[1]+' 1 udp '+hit[2]+' '+hit[3]+' '+hit[4]+' typ srflx raddr 0.0.0.0 rport 0'+hit[8]
+     }
+     count++
+   }else if(!remote&&/^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel$/.test(line))line='m=application 9 UDP/DTLS/SCTP webrtc-datachannel';
+   else if(!remote&&/^c=IN IP4 [0-9.]+$/.test(line))line='c=IN IP4 0.0.0.0';
+   else check(/^(?:v=0|o=- \d+ \d+ IN IP4 127\.0\.0\.1|s=-|t=0 0|a=extmap-allow-mixed|a=group:BUNDLE 0|a=msid-semantic: WMS(?: \*)?|m=application 9 UDP\/DTLS\/SCTP webrtc-datachannel|c=IN IP4 0\.0\.0\.0|a=ice-(?:ufrag|pwd):[A-Za-z0-9+/]{4,256}|a=ice-options:trickle|a=fingerprint:sha-256 (?:[A-F0-9]{2}:){31}[A-F0-9]{2}|a=setup:(?:actpass|passive|active)|a=mid:0|a=sctp-port:5000|a=max-message-size:\d+|a=end-of-candidates|)$/.test(line));
+   lines.push(line)
+ }
+ for(const pre of ['m=','o=','c=','a=fingerprint:','a=setup:','a=ice-ufrag:','a=ice-pwd:','a=sctp-port:'])check(lines.filter(l=>l.startsWith(pre)).length===1);
+ check(count<=6);
+ if(!count&&!remote)throw Error('VISION_NO_ROUTE');
+ check(count>0);
+ return lines.join('\r\n')
+}
+if(typeof module!=='undefined')module.exports={directSdp};
+
+function localVisionPeer({role,channel,until,signal,current,verify,commit,route,timeout,beforeClaim}) {
+ const requireOk=x=>{if(!x)throw Error('LOCAL_PAIR_UNAVAILABLE')};
+ const desktop=false,start=Date.now(),elapsed=performance.now();
+ requireOk((role==='hud')&&isSecureContext&&typeof RTCPeerConnection==='function'&&
+  typeof RTCDataChannel==='function'&&/^[a-f0-9]{64}$/.test(channel)&&
+  Number.isSafeInteger(until)&&until>start&&until<=start+30000&&
+  typeof verify==='function'&&typeof commit==='function'&&current()===true&&!signal.aborted&&!document.hidden);
+ requireOk(['lan','internet'].includes(route)&&typeof beforeClaim==='function'&&Number.isInteger(timeout)&&timeout>0&&timeout<=6000&&current()===true);
+ const iceServers=route==='internet'?[{urls:'stun:stun.cloudflare.com:3478'}]:[];
+ const pc=new RTCPeerConnection({iceServers,iceCandidatePoolSize:0});
+ const dc=pc.createDataChannel('vision-v2',{negotiated:true,id:2,ordered:true});
+ let closed=false,live=false,local=null,other=null,offered=false,answered=false,consumed=false;
+ let open,drop;
+ const ready=new Promise(r=>open=r),gone=new Promise(r=>drop=r);
+ const port=new EventTarget();
+ const lifetime=setTimeout(close,until-start),dial=setTimeout(()=>{unavailable=true;close()},timeout);
+ let unavailable=false,idle;
+ function activity(){clearTimeout(idle);idle=setTimeout(close,6000)}
+ const valid=()=>{try{return !closed&&!signal.aborted&&!document.hidden&&Date.now()>=start&&Date.now()<until&&performance.now()-elapsed<until-start&&current()===true}catch{return false}};
+ function close(){
+  if(closed)return;
+  closed=true;live=false;drop(false);open(false);clearTimeout(idle);clearTimeout(lifetime);clearTimeout(dial);
+  signal.removeEventListener('abort',close);
+  for(const e of ['pagehide','offline','blur','jarvis-emergency-stop'])window.removeEventListener(e,close);
+  document.removeEventListener('visibilitychange',close);document.removeEventListener('jarvis-session-locked',close);
+  dc.onclose=dc.onopen=dc.onerror=dc.onmessage=pc.onconnectionstatechange=pc.oniceconnectionstatechange=pc.onicegatheringstatechange=null;
+  dc.close();pc.close();port.dispatchEvent(new Event('close'))
+ }
+ signal.addEventListener('abort',close,{once:true});
+ for(const e of ['pagehide','offline','blur','jarvis-emergency-stop'])window.addEventListener(e,close,{once:true});
+ document.addEventListener('visibilitychange',close,{once:true});
+ document.addEventListener('jarvis-session-locked',close,{once:true});
+ const failure=()=>{if(!consumed&&valid()&&pc.iceConnectionState==='failed')unavailable=true;if(!valid()||[pc.connectionState,pc.iceConnectionState].some(x=>['disconnected','failed','closed'].includes(x)))close()};
+ pc.onconnectionstatechange=pc.oniceconnectionstatechange=failure;
+ dc.onerror=dc.onclose=close;dc.onopen=()=>open(true);
+ const safe=s=>typeof s==='string'&&s.length>0&&s.length<=90000&&/^[\x20-\x7e]+$/.test(s);
+ let sent=0,received=0;
+ const usable=()=>live&&valid()&&pc.connectionState==='connected'&&dc.readyState==='open';
+ dc.onmessage=e=>{
+  if(!usable()||!safe(e.data)||++received>200)return close();
+  activity();port.dispatchEvent(new MessageEvent('message',{data:e.data}))
+ };
+ Object.defineProperties(port,{
+  close:{value:close},readyState:{get:()=>usable()?1:3},bufferedAmount:{get:()=>dc.bufferedAmount},
+  send:{value:s=>{try{requireOk(usable()&&safe(s)&&dc.bufferedAmount<=90000&&++sent<=200);activity();dc.send(s)}catch(e){close();throw e}}}
+ });
+ const clean=(sdp,remote)=>directSdp(sdp,route,remote);
+ const digest=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),v=>v.toString(16).padStart(2,'0')).join('');
+ async function guard(work){
+  try{requireOk(valid());const value=await Promise.race([work(),gone]);requireOk(valid()&&value);return value}
+  catch(e){close();throw Error(unavailable||e?.message==='VISION_NO_ROUTE'?'VISION_NO_ROUTE':'VISION_PAIR_HELD')}
+ }
+ async function receive(v,type){
+  const sdp=clean(v.sdp,true);
+  requireOk(v.type===type&&valid());
+  other=await digest(sdp);
+  requireOk(await verify(Object.freeze({channel,until,role,type,digest:other}))===true&&valid());
+  await pc.setRemoteDescription({type,sdp});
+ }
+ const describe=remote=>guard(async()=>{
+  requireOk(!offered);offered=true;
+  requireOk(!remote);
+  await pc.setLocalDescription(await pc.createOffer());
+  if(pc.iceGatheringState!=='complete')await Promise.race([gone,new Promise(r=>pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete')r()})]);
+  requireOk(valid());
+  const {type,sdp}=pc.localDescription;
+  const text=clean(sdp,false);local=await digest(text);
+  return Object.freeze({type,sdp:text})
+ });
+ const accept=remote=>guard(async()=>{
+  requireOk(local&&!answered);answered=true;
+  await receive(remote,'answer');
+  requireOk(other!==local&&await ready&&valid());
+  const stats=await measure();
+  requireOk(stats&&pc.sctp?.maxMessageSize>=90000&&!consumed);consumed=true;beforeClaim();
+  requireOk(await commit(Object.freeze({role,channel,until,offer:local,answer:other}))===true&&valid());
+  await measure();requireOk(valid());clearTimeout(dial);live=true;activity();requireOk(usable());return port
+ });
+ async function measure(){
+  // SCTP can open before the corresponding ICE statistics settle.
+  // No extra ICE attempts or signaling. Preserve the original dial deadline.
+  let report,t,pair;
+  for(let i=0;;i++){
+   requireOk(valid());
+   report=await pc.getStats();
+   t=[...report.values()].find(x=>x.type==='transport'&&x.selectedCandidatePairId);
+   pair=report.get(t?.selectedCandidatePairId);
+   if(pair?.state==='succeeded'&&t?.dtlsState==='connected')break;
+   requireOk(valid()&&!live&&i<12&&performance.now()-elapsed<timeout&&
+    (!t||['new','connecting','connected'].includes(t.dtlsState))&&
+    (!pair||['waiting','in-progress','succeeded'].includes(pair.state)));
+   await Promise.race([gone,new Promise(r=>setTimeout(r,Math.min(150,30*(i+1))))])
+  }
+  requireOk(valid()&&t?.dtlsState==='connected'&&pair?.state==='succeeded'&&[pair.localCandidateId,pair.remoteCandidateId].every(id=>{
+   const v=report.get(id);return v?.protocol==='udp'&&(route==='lan'?v.candidateType==='host':['host','srflx','prflx'].includes(v.candidateType))
+  }));
+  if(route==='internet')requireOk(['srflx','prflx'].includes(report.get(pair.remoteCandidateId)?.candidateType));
+  return {route,tx:pair.bytesSent,rx:pair.bytesReceived,sent,received}
+ }
+ return Object.freeze({describe,accept,close,measure})
+}
+'use strict';
+// The authority authenticates each port before supplying a role. An offer or
+// answer alone never permits a read. Commit and encrypted reader handshake
+// precede wearer capture. No image can be resubmitted on an alternate route.
+function visionDirectDial({signaling}){
+ return async opts=>{
+  const {route,binding,signal,current,timeout,beforeClaim}=opts;
+  if(!current())throw Error('SESSION_ENDED');
+  const {channel,until}=binding;
+  let peer,session,claimed=false;
+  const close=()=>{peer?.close();session?.close()};
+  signal.addEventListener('abort',close,{once:true});
+  try{
+   session=await signaling(opts);
+   if(!current()||session.authenticated!==true||session.channel!==channel||session.route!==route||
+      session.until!==until||session.role!=='hud')throw Error('SIGNAL_HELD');
+   peer=localVisionPeer({role:'hud',channel,until,route,timeout,signal,current,
+    verify:m=>session.verify(m),commit:m=>session.commit(m),
+    beforeClaim(){claimed=true;beforeClaim()}});
+   const offer=await peer.describe();
+   if(!current())throw Error('SESSION_ENDED');
+   const answer=await session.exchange(offer);
+   if(!current())throw Error('SESSION_ENDED');
+   const port=await peer.accept(answer);
+   if(!claimed||!current()||port.readyState!==1)throw Error('SESSION_ENDED');
+   return Object.freeze({status:'connected',route,channel,verified:true,port,close,measure:()=>peer.measure()})
+  }catch(e){
+   close();
+   if(e?.message==='VISION_NO_ROUTE'&&!claimed&&current())return Object.freeze({status:'unreachable',close});
+   throw Error('DIRECT_HELD')
+  }
+ }
+}
+'use strict';
+// The trusted transport supplies an authenticated dedicated control port.
+// No URL lookup, retries, persistent signaling state or choice by the wearer.
+function directSession({role,binding,signal,current,port}){
+ const {route,channel,until}=binding;
+ const desktop=false;
+ const requireOk=x=>{if(!x)throw Error('SIGNAL_UNAVAILABLE')};
+ const live=()=>!closed&&!signal.aborted&&current()===true&&Date.now()<until;
+ let closed=false,delivered=false,consumed=false,resolve;
+ const descriptor=new Promise(r=>resolve=r);
+ const close=()=>{
+   if(closed)return;
+   closed=true;resolve(null);clearTimeout(timeout);
+   signal.removeEventListener('abort',close);port.disconnected?.removeEventListener('abort',close);port.close()
+ };
+ requireOk(live()&&(role==='hud')&&['lan','internet'].includes(route)&&
+   /^[a-f0-9]{64}$/.test(channel)&&Number.isSafeInteger(until)&&until<=Date.now()+30000&&
+   port.authenticated===true&&port.role===role&&port.channel===channel&&port.route===route&&port.until===until);
+ const timeout=setTimeout(close,until-Date.now());
+ signal.addEventListener('abort',close,{once:true});
+ port.disconnected?.addEventListener('abort',close,{once:true});
+ port.receive(raw=>{
+  try{
+   requireOk(live()&&!delivered&&typeof raw==='string'&&raw.length<9300);
+   const m=JSON.parse(raw);
+   requireOk(Array.isArray(m)&&m.length===3&&m[1]===channel&&m[0]===('answer')&&typeof m[2]==='string');
+   delivered=true;resolve({type:m[0],sdp:m[2]})
+  }catch{close()}
+ });
+ async function send(op,...args){
+  try{
+   requireOk(live());
+   const ack=await port.request(JSON.stringify([op,channel,...args]));
+   requireOk(live()&&ack===JSON.stringify(['ok',channel,op]));
+   return true
+  }catch{close();throw Error('SIGNAL_UNAVAILABLE')}
+ }
+ async function take(){
+   requireOk(!consumed&&live());consumed=true;
+   const msg=await descriptor;
+   requireOk(msg&&live());return msg
+ }
+ return Object.freeze({role,channel,route,until,authenticated:true,close,
+  verify:v=>send('verify',v.digest),commit:v=>send('commit',v.offer,v.answer),
+  take,async exchange(offer){requireOk(!desktop);await send('offer',offer.sdp);return take()}})
+}
+if(typeof module!=='undefined')module.exports={directSession};
+
+'use strict';
+// A single synthetic challenge on a dedicated, authenticated, committed
+// direct DataChannel before any camera or OCR messages. No media APIs.
+// The role, current reader lease and channel come from the trusted carrier.
+const checkedDirectPorts=new WeakSet();
+function checkSeparatePeer({role,channel,route,until,port,signal,current}){
+ const desktop=false,start=performance.now(),now=Date.now();
+ const allowed=()=>!signal.aborted&&current()===true&&port.readyState===1&&Date.now()>=now&&
+   Date.now()<until&&performance.now()-start<Math.min(4000,until-now);
+ const err=()=>Error('DIRECT_CHECK_HELD');
+ const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
+ const digest=async s=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
+ return new Promise((resolve,reject)=>{
+  if(checkedDirectPorts.has(port)||!allowed()||role!=='hud'||!['lan','internet'].includes(route)||
+    !Number.isSafeInteger(until)||until>now+30000||!/^[0-9a-f]{64}$/.test(channel))return reject(err());
+  checkedDirectPorts.add(port);
+  const prefix='M23/remote-check/2/'+channel+'/'+route+'/';
+  const token=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
+  let waiting=null,controlTx=0,controlRx=0;
+  let done=false,busy=false,expected,nonce,tx=0,rx=0;
+  function stop(){
+   if(done)return;
+   done=true;nonce=expected=waiting=null;clearTimeout(timer);
+   signal.removeEventListener('abort',fail);port.removeEventListener('close',fail);port.removeEventListener('message',receive)
+  }
+  function fail(){if(done)return;stop();try{port.close()}finally{reject(err())}}
+  function send(s){if(done||!allowed())throw err();tx+=s.length;port.send(s)}
+  async function receive(event){
+   try{
+    const v=event.data;
+    if(done||busy||!allowed()||typeof v!=='string'||!v.startsWith(prefix))throw err();
+    busy=true;
+    if(waiting!==null){
+     if(v!==waiting)throw err();
+     controlRx=v.length;
+     if(done||!allowed())throw err();
+     stop();resolve({route,role,tx,rx,controlTx,controlRx,receiptVerified:true,ms:Math.ceil(performance.now()-start)});return
+    }
+    rx+=v.length;
+     if(!expected||!v.startsWith(prefix+'a/'))throw err();
+     const data=v.slice(prefix.length+2);
+     if(!/^[0-9a-f]{64}\/[0-9a-f]{64}$/.test(data)||data.slice(65)!==await digest(prefix+'desktop/'+data.slice(0,64)+'/'+expected))throw err()
+     const ack=prefix+'ack/'+await digest(prefix+'verified/'+v);
+     waiting=prefix+'ok/'+await digest(prefix+'complete/'+ack);
+     if(done||!allowed())throw err();
+     busy=false;controlTx=ack.length;port.send(ack)
+   }catch{fail()}
+  }
+  const timer=setTimeout(fail,Math.min(4000,until-now));
+  signal.addEventListener('abort',fail,{once:true});
+  port.addEventListener('close',fail);port.addEventListener('message',receive);
+  if(!desktop){
+   nonce=token();
+   const q=(prefix+'q/'+nonce).padEnd(88000,'0');
+   digest(q).then(hash=>{if(!done){expected=hash;send(q)}}).catch(fail)
+  }
+ })
+}
+if(typeof module!=='undefined')module.exports={checkSeparatePeer};
+
+'use strict';
+// A separate subprotocol on the fixed staging paths. Never reinterpret a
+// legacy bound/ acknowledgement or relax the existing supervisor's limits.
+const signalProtocol='m23-vision-ice-v1';
+function signalPort({socket,role,channel,until,route,signal,current,authenticated,tlsVerified,redirected}){
+ const expected='wss://jarvis-auth-staging.hlao-xiong.workers.dev/v1/private/vision/'+role;
+ const start=Date.now(),base=performance.now(),limit=until-start;
+ const disconnected=new AbortController();
+ let closed=false,pending,receive,seen=false,index=0;
+ const fail=()=>Error('DIRECT_CONTROL_HELD');
+ const ops=role==='hud'?['offer','verify','commit']:['verify','answer','commit'];
+ const live=()=>!closed&&socket.readyState===1&&socket.protocol===signalProtocol&&socket.url===expected&&
+  !socket.extensions&&!signal.aborted&&Date.now()>=start&&Date.now()<until&&performance.now()-base<limit&&current()===true;
+ function close(){
+  if(closed)return;
+  closed=true;clearTimeout(timer);signal.removeEventListener('abort',close);
+  socket.removeEventListener('close',close);socket.removeEventListener('error',close);
+  socket.removeEventListener('message',message);
+  pending?.reject(fail());pending=receive=null;disconnected.abort();
+  try{socket.close()}catch{}
+ }
+ function message(event){
+  try{
+   const raw=event.data;
+   if(!live()||typeof raw!=='string'||raw.length>9300)throw fail();
+   const m=JSON.parse(raw);
+   if(!Array.isArray(m)||m[1]!==channel||m.length!==3||JSON.stringify(m)!==raw)throw fail();
+   if(m[0]==='ok'){
+    if(!pending||m[2]!==pending.op)throw fail();
+    const ack=pending;pending=null;ack.resolve(raw);return
+   }
+   if(!receive||seen||m[0]!== (role==='hud'?'answer':'offer'))throw fail();
+   seen=true;receive(raw)
+  }catch{close()}
+ }
+ let timer;
+ if(role!=='hud'||!['internet','lan'].includes(route)||
+   !Number.isSafeInteger(until)||limit<=0||limit>30000||!/^[0-9a-f]{64}$/.test(channel)||
+   authenticated!==true||tlsVerified!==true||redirected!==false||!live()){close();throw fail()}
+ timer=setTimeout(close,limit);
+ signal.addEventListener('abort',close,{once:true});socket.addEventListener('close',close);
+ socket.addEventListener('error',close);socket.addEventListener('message',message);
+ return Object.freeze({role,route,channel,until,authenticated:true,close,disconnected:disconnected.signal,
+  receive(fn){if(!live()||receive||typeof fn!=='function'){close();throw fail()}receive=fn},
+  request(raw){return new Promise((resolve,reject)=>{
+   try{
+    if(!live()||pending||index>=3||typeof raw!=='string'||raw.length>9300||socket.bufferedAmount>9300)throw fail();
+    const m=JSON.parse(raw),op=ops[index++];
+    if(!Array.isArray(m)||m[0]!==op||m[1]!==channel||JSON.stringify(m)!==raw)throw fail();
+    pending={resolve,reject,op};socket.send(raw)
+   }catch{close();reject(fail())}
+  })}
+ })
+}
+if(typeof module!=='undefined')module.exports={signalPort,signalProtocol};
+
+'use strict';
+// C01 is capability-limited. Never return a reusable media or signaling port.
+// The protected shell supplies the current approval and the retained control.
+async function runC01({binding,role,port,signal,current}){
+ const a=Object.freeze(structuredClone(binding));
+ const ctl=new AbortController(),life=ctl.signal;
+ const end=()=>ctl.abort(),start=performance.now(),now=Date.now();
+ let peer,link,session,timer;
+ const live=()=>!life.aborted&&!signal.aborted&&!port.disconnected.aborted&&
+   !document.hidden&&document.hasFocus()&&isSecureContext&&current()===true&&
+   Date.now()>=now&&Date.now()<a.until&&performance.now()-start<a.until-now;
+ const need=x=>{if(!x)throw Error('C01_ENDED')};
+ const stopEvents=['blur','offline','pagehide','jarvis-emergency-stop'];
+ const docEvents=['visibilitychange','jarvis-session-locked','freeze'];
+ try{
+  need(live()&&a.test==='C01'&&a.syntheticOnly===true&&a.purpose==='vision'&&a.ownerOnly===true&&a.authenticated===true&&
+   a.desktopVersion>0&&a.authorized===true&&a.foreground===true&&a.approved===true&&a.admitted===true&&
+   a.localOnly===true&&a.enrolled===true&&a.remoteApproved===true&&a.transferConsent===true&&a.route==='internet'&&
+   a.revoked===false&&a.stopped===false&&a.locked===false&&a.until<=now+30000&&port.role===role);
+  signal.addEventListener('abort',end,{once:true});port.disconnected.addEventListener('abort',end,{once:true});
+  for(const e of stopEvents)window.addEventListener(e,end,{once:true});
+  for(const e of docEvents)document.addEventListener(e,end,{once:true});
+  timer=setTimeout(end,Math.min(13000,a.until-Date.now()));
+  session=directSession({role,binding:a,signal:life,current:live,port});
+  let claimed=false;
+  const opts={route:a.route,signal:life,binding:a,current:live,timeout:4800,
+   beforeClaim(){need(live()&&!claimed);claimed=true}};
+   need(role==='hud');
+   peer=await visionDirectDial({signaling:async()=>session})(opts);
+   need(peer.status==='connected'&&peer.verified===true&&peer.route==='internet'&&peer.channel===a.channel);
+   link=peer.port
+  need(claimed&&live()&&link.readyState===1);
+  const setup=Math.ceil(performance.now()-start);
+  const r=await checkSeparatePeer({role,channel:a.channel,route:a.route,until:a.until,port:link,signal:life,current:live});
+  need(live()&&r.receiptVerified===true&&r.controlRx>0&&r.controlTx>0&&r.role===role&&r.route==='internet'&&(r.tx)===88000);
+  return Object.freeze({result:'response verified',route:a.route,setup,ms:r.ms,receiptVerified:true,controlRx:r.controlRx,controlTx:r.controlTx,tx:r.tx,rx:r.rx})
+ }finally{
+  clearTimeout(timer);end();signal.removeEventListener('abort',end);
+  port.disconnected.removeEventListener('abort',end);
+  for(const e of stopEvents)window.removeEventListener(e,end);
+  for(const e of docEvents)document.removeEventListener(e,end);
+  peer?.close?.();session?.close();port.close()
+ }
+}
+// First control frame on the *existing* authenticated C01 socket. No reconnect or background activity.
+function checkOpening(raw,now){
+ if(typeof raw!=='string'||raw.length>150)throw Error('C01_HEADER');
+ const x=JSON.parse(raw);
+ if(!Array.isArray(x)||x.length!==4||x[0]!=='C01-internet-synthetic-v1'||JSON.stringify(x)!==raw||
+    typeof x[1]!=='string'||!/^[a-f0-9]{64}$/.test(x[1])||!Number.isSafeInteger(x[2])||
+    x[2]<=now||x[2]-now>30000||!Number.isSafeInteger(x[3])||x[3]<1)throw Error('C01_HEADER');
+ return Object.freeze({channel:x[1],until:x[2],desktopVersion:x[3]})
+}
+async function checkPc(signal,current,wearerConsent,show){
+ const path='wss://jarvis-auth-staging.hlao-xiong.workers.dev/v1/private/vision/hud';
+ const valid=()=>isSecureContext&&window===top&&!signal.aborted&&!document.hidden&&document.hasFocus()&&navigator.onLine&&current()===true;
+ if(wearerConsent!==true||!valid())throw Error('C01_OFF');
+ let socket;
+ try{socket=new WebSocket(path,signalProtocol)}catch{throw Error('C01_SOCKET')}
+ let stage='C01_HANDSHAKE';
+ const stop=()=>{try{socket.close()}catch{}};
+ try{
+  const info=await new Promise((resolve,reject)=>{
+   const finish=(data,reason)=>{
+    clearTimeout(timer);signal.removeEventListener('abort',fail);
+    socket.removeEventListener('close',fail);socket.removeEventListener('error',fail);socket.removeEventListener('message',receive);
+    if(data)resolve(data);else reject(Error(reason||'C01_HANDSHAKE'))
+   };
+   const fail=()=>finish(null),timer=setTimeout(()=>finish(null,'C01_TIMEOUT'),7500);
+   function receive(e){
+    try{
+     if(!valid()||socket.readyState!==1||socket.url!==path||socket.protocol!==signalProtocol||socket.extensions)return fail();
+     finish(checkOpening(e.data,Date.now()))
+    }catch{finish(null,"C01_HEADER")}
+   }
+   signal.addEventListener('abort',fail,{once:true});
+   socket.addEventListener('message',receive);socket.addEventListener('close',fail);socket.addEventListener('error',fail)
+  });
+  if(!valid())throw Error('C01_OFF');
+  stage='C01_TRANSPORT';show('PC authorized. Connecting via WebRTC…');
+  const port=signalPort({...info,socket,role:'hud',route:'internet',signal,current:valid,authenticated:true,tlsVerified:true,redirected:false});
+  // Only this exact server message after the gated upgrade denotes an admitted synthetic turn.
+  // Both peers must still verify and commit the offer and answer before any synthetic byte.
+  const binding={...info,test:'C01',syntheticOnly:true,purpose:'vision',ownerOnly:true,authenticated:true,
+    authorized:true,foreground:true,approved:true,admitted:true,localOnly:true,enrolled:true,remoteApproved:true,
+    transferConsent:wearerConsent,route:'internet',revoked:false,stopped:false,locked:false};
+  return await runC01({role:'hud',binding,port,signal,current:valid})
+ }catch(error){
+   const code=error?.message;
+   if(['C01_HEADER','C01_TIMEOUT','C01_HANDSHAKE'].includes(code))throw error;
+   throw Error(stage)
+  }finally{stop()}
+}
+
+ const checkButton=doc.createElement('button');
+ checkButton.type='button';checkButton.textContent='Check PC · no camera';
+ checkButton.style.cssText=manual.style.cssText;
+ panel.appendChild(checkButton);controls.push(checkButton);
+ start.id='voice-target-focus';manual.id='voice-target-snapshot';checkButton.id='voice-target-pc';
  note.dataset.sceneStatus='';
  const voice=doc.createElement('button');voice.id='vision-voice';voice.type='button';voice.textContent='Voice';
  voice.style.cssText=manual.style.cssText;
  const group=doc.createElement('div');group.style.cssText='display:flex;gap:6px;align-items:center;justify-content:center';
  localTest.replaceWith(group);voice.style.minWidth='110px';group.append(localTest,voice);controls.splice(controls.indexOf(localTest)+1,0,voice);
  doc.addEventListener('jarvis-cancel-camera',()=>{if(active||requested||intent||stopLocal){invalidate('Camera off.');idle(epoch)}});
+ checkButton.onclick=async event=>{
+   if(!event.isTrusted||stopLocal||!running()||active||requested||intent||Date.now()<restrictedUntil)return;
+   if(typeof RTCPeerConnection!=='function'||typeof RTCDataChannel!=='function'){
+     note.textContent='PC check unavailable. Local Vision works.';return
+   }
+   const ticket=epoch,c=new AbortController(),cancel=()=>c.abort();
+   const eligible=()=>!c.signal.aborted&&stopLocal===cancel&&ticket===epoch&&running()&&!active&&!requested&&!intent;
+   const watch=[[window,'blur'],[window,'offline'],[window,'pagehide'],[window,'jarvis-emergency-stop'],[doc,'visibilitychange'],[doc,'jarvis-session-locked'],[doc,'freeze']];
+   stopLocal=cancel;
+   for(const [target,type] of watch)target.addEventListener(type,cancel,{once:true});
+   checkButton.setAttribute('aria-busy','true');
+   note.textContent='Checking PC approval… No camera.';
+   try{
+     const r=await checkPc(c.signal,eligible,event.isTrusted,text=>{if(eligible())note.textContent=text});
+     if(eligible()&&r.result==='response verified'&&r.receiptVerified===true&&r.tx===88000&&r.rx===224)
+       note.textContent='C01 Direct WebRTC · STUN. Setup '+r.setup+' ms. Reply '+r.ms+' ms. Closed.';
+   }catch(err){
+     if(eligible()){
+       const messages={C01_HEADER:'C01 Invalid or expired approval.',C01_SOCKET:'C01 Connection blocked.',C01_HANDSHAKE:'C01 Check PC and Phone Hub approval.',C01_TIMEOUT:'C01 PC did not answer in time.',C01_TRANSPORT:'C01 No verified direct link.'};
+       note.textContent=(Object.hasOwn(messages,err?.message)?messages[err.message]:'C01 Stopped.')+' Local Vision available.'
+     }
+   }finally{
+     cancel();
+     for(const [target,type] of watch)target.removeEventListener(type,cancel);
+     if(stopLocal===cancel)stopLocal=undefined;
+     checkButton.removeAttribute('aria-busy')
+   }
+ };
+
+})();
  localTest.onclick=async e=>{
    if(!e.isTrusted||stopLocal||!running()||active||requested||intent||Date.now()<restrictedUntil)return;
    if(typeof RTCPeerConnection!=='function'||typeof RTCDataChannel!=='function'){
