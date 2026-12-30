@@ -1452,6 +1452,62 @@ function checkOpening(raw,now){
     x[2]<=now||x[2]-now>30000||!Number.isSafeInteger(x[3])||x[3]<1)throw Error('C01_HEADER');
  return Object.freeze({channel:x[1],until:x[2],desktopVersion:x[3]})
 }
+// Waiting is not authorization. Only checkOpening may accept a machine grant.
+function waitForPc(socket,signal,valid,show,path){
+ return new Promise((resolve,reject)=>{
+  let timer,tick,done=false,phase=0,previous=0;
+  const finish=(data,reason)=>{
+   if(done)return;
+   done=true;clearTimeout(timer);clearTimeout(tick);
+   signal.removeEventListener('abort',fail);
+   socket.removeEventListener('close',fail);socket.removeEventListener('error',fail);socket.removeEventListener('message',receive);
+   if(data)resolve(data);else reject(Error(reason||'C01_HANDSHAKE'))
+  };
+  const fail=()=>finish(null),timeout=()=>finish(null,'C01_TIMEOUT');
+  function arm(ms){
+   clearTimeout(timer);clearTimeout(tick);
+   const wall=Date.now(),mono=performance.now();
+   let prior=ms;
+   const left=()=>{
+    const t=Date.now()-wall,m=performance.now()-mono;
+    if(!valid()||t<0||m<0||!Number.isFinite(m))return 0;
+    return prior=Math.min(prior,ms-t,ms-m)
+   };
+   const redraw=()=>{
+    if(done)return;
+    try{
+     const remain=left();
+     if(!(remain>0))return timeout();
+     if(phase===2)show('Phone approval · '+Math.ceil(remain/1000)+' s');
+     else if(phase===1)show('Waiting for Phone Hub to show Allow.');
+     tick=setTimeout(redraw,Math.min(1000,remain))
+    }catch{fail()}
+   };
+   previous=left;timer=setTimeout(timeout,ms);
+   if(phase)redraw()
+  }
+  function receive(e){
+   try{
+    if(!valid()||previous()<=0||socket.readyState!==1||socket.url!==path||socket.protocol!==signalProtocol||socket.extensions)return fail();
+    const raw=e.data;
+    if(typeof raw!=='string'||raw.length>150)throw Error();
+    const x=JSON.parse(raw);
+    if(Array.isArray(x)&&x[0]==='C01-wait-v1'){
+     if(x.length!==4||JSON.stringify(x)!==raw||x[1]!==phase+1||phase>=2||
+        !Number.isSafeInteger(x[2])||!Number.isSafeInteger(x[3])||x[3]-x[2]!==[30000,120000][phase]||
+        x[2]>Date.now()||x[3]<=Date.now())throw Error();
+     phase++;arm(x[3]-Date.now());return
+    }
+    if(phase===1)throw Error();
+    finish(checkOpening(raw,Date.now()))
+   }catch{finish(null,'C01_HEADER')}
+  }
+  if(signal.aborted||!valid())return fail();
+  arm(7500);
+  signal.addEventListener('abort',fail,{once:true});
+  socket.addEventListener('message',receive);socket.addEventListener('close',fail);socket.addEventListener('error',fail)
+ })
+}
 async function checkPc(signal,current,wearerConsent,show){
  const path='wss://jarvis-auth-staging.hlao-xiong.workers.dev/v1/private/vision/hud';
  const valid=()=>isSecureContext&&window===top&&!signal.aborted&&!document.hidden&&document.hasFocus()&&navigator.onLine&&current()===true;
@@ -1461,22 +1517,7 @@ async function checkPc(signal,current,wearerConsent,show){
  let stage='C01_HANDSHAKE';
  const stop=()=>{try{socket.close()}catch{}};
  try{
-  const info=await new Promise((resolve,reject)=>{
-   const finish=(data,reason)=>{
-    clearTimeout(timer);signal.removeEventListener('abort',fail);
-    socket.removeEventListener('close',fail);socket.removeEventListener('error',fail);socket.removeEventListener('message',receive);
-    if(data)resolve(data);else reject(Error(reason||'C01_HANDSHAKE'))
-   };
-   const fail=()=>finish(null),timer=setTimeout(()=>finish(null,'C01_TIMEOUT'),7500);
-   function receive(e){
-    try{
-     if(!valid()||socket.readyState!==1||socket.url!==path||socket.protocol!==signalProtocol||socket.extensions)return fail();
-     finish(checkOpening(e.data,Date.now()))
-    }catch{finish(null,"C01_HEADER")}
-   }
-   signal.addEventListener('abort',fail,{once:true});
-   socket.addEventListener('message',receive);socket.addEventListener('close',fail);socket.addEventListener('error',fail)
-  });
+  const info=await waitForPc(socket,signal,valid,show,path);
   if(!valid())throw Error('C01_OFF');
   stage='C01_TRANSPORT';show('PC authorized. Connecting via WebRTC…');
   const port=signalPort({...info,socket,role:'hud',route:'internet',signal,current:valid,authenticated:true,tlsVerified:true,redirected:false});
@@ -1699,7 +1740,31 @@ async function checkPc(signal,current,wearerConsent,show){
       if(diagnosticsPanel)diagnosticsPanel.hidden=true
     };
     const setChecking = (message = 'Checking your secure JARVIS session…') => { unlocked = false; lock.hidden = false; app.inert = true; app.hidden=true; documentObject.body.dataset.jarvisSession = 'checking_session'; code.hidden = true; if (title) title.textContent = 'CHECKING SESSION'; say(message); };
-    const stopSessionWatch = () => { checking=false; local?.invalidate(); sessionGeneration += 1; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = null; };
+    function trafficBanner(doc,host,clock=Date.now){
+ let notice,hide,until=0,prior=''
+ function clear(){clearTimeout(hide);notice?.remove();notice=undefined}
+ function reset(){clear();until=0;prior=''}
+ const messages={
+  rate:'Orange · Access checks high. Review Phone Hub.',
+  unknown:'Gray · Unattributed camera check. Review Phone Hub.',
+  receipt:'Orange · Camera grant unclear. Check Phone Hub.',
+  unexpected:'Orange · Unexpected camera request. Review Phone Hub.'
+ }
+ function show(key){
+  if(doc.hidden||host.hidden||host.inert||typeof key!=='string'||!Object.hasOwn(messages,key))return
+  const at=clock()
+  if(until>at&&(prior===key||key==='unknown'))return
+  clear();prior=key;until=at+300000
+  notice=doc.createElement('div')
+  notice.setAttribute('role','status')
+  notice.style.cssText='position:fixed;bottom:3%;left:8%;right:8%;background:#000;color:white;font:18px/1.2 sans-serif;text-align:center;pointer-events:none;z-index:5'
+  notice.textContent=messages[key];host.append(notice)
+  hide=setTimeout(clear,5000)
+ }
+ return {reset,show,clear}
+}
+    const trafficHint=trafficBanner(documentObject,app);
+    const stopSessionWatch = () => { trafficHint.reset(); checking=false; local?.invalidate(); sessionGeneration += 1; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = null; };
     const setLocked = (message) => { const wasUnlocked = unlocked; stopSessionWatch(); unlocked = false; expiry = 0; if (expiryTimer !== null) clearTimer(expiryTimer); expiryTimer = null; lock.hidden = false; app.inert = true; app.hidden=true; documentObject.body.dataset.jarvisSession = 'locked'; code.hidden = true; code.textContent='';silence();if (title) title.textContent = 'LOCKED'; if (message) say(message); retry?.focus?.(); if (wasUnlocked) documentObject.dispatchEvent(new windowObject.Event('jarvis-session-locked')); };
     const scheduleSessionWatch = (run, delay = SESSION_WATCH_INTERVAL_MS) => { if (run !== sessionGeneration || !unlocked || suspended || documentObject.hidden) return; if (sessionTimer !== null) clearTimer(sessionTimer); sessionTimer = setTimer(() => { sessionTimer = null; void verifySession(run); }, delay); };
     const armExpiry=seconds=>{
@@ -1716,7 +1781,7 @@ async function checkPc(signal,current,wearerConsent,show){
       if(!currentSession()){stop();setLocked('Your JARVIS session expired.');return}
       watchRun=run;checking=true;
       const t=performance.now(),w=now(),ticket=local?.ticket(),requestId=local?.running()&&!local.delay()?local.begin():null; try { const result = await request(fetchImpl, worker, '/v1/hud/session/status', {...local?.observation(),...requestId?{cameraNonce:requestId.nonce,b:local.build,k:requestId.kind,renew:requestId.renewal}:{}}, { credentials: 'include', timeoutMs: 2_000, headers: { 'X-Jarvis-HUD': 'status' } }); if (run !== sessionGeneration) return; if(result.authorized!==true||!currentSession())throw Error('Session validation was invalid.');
-        armExpiry(result.expiresAt); if(!requestId)local?.idle(ticket); const superseded=requestId&&local.accept(result,t,w,requestId)==='superseded';
+        armExpiry(result.expiresAt); if(unlocked&&!suspended&&!local?.running()&&!documentObject.hidden){try{trafficHint.show(result.resourceHint)}catch{}} if(!requestId)local?.idle(ticket); const superseded=requestId&&local.accept(result,t,w,requestId)==='superseded';
         scheduleSessionWatch(run,local?.requested()?1:local&&ticket!==local.ticket()?120:local?.needsLease()||superseded?local.nextCheck():5500); } catch (error) { if (run !== sessionGeneration) return; local?.invalidate(error?.status===429?'AUTH-RATE Wait for access.':'AUTH-NET Camera off.'); if(error?.status===401||error?.status===403)revoked();else {stop();setLocked('Session unverified. Unlock again with your iPhone.');} }
       finally { if(watchRun===run){watchRun=undefined;checking=false} }
     };
