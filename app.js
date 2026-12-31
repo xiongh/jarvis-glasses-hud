@@ -457,16 +457,31 @@ const commands=[
  ['help','voice help',/(?:voice )?help|what can i say/],
  ['chat','ask JARVIS about stars',/(?:ask jarvis |ask |question )(.{2,210})/]
 ].map(([id,example,re])=>Object.freeze({id,example,match:new RegExp('^(?:'+re.source+')$','i')}));
+function localQuestion(text){
+ if(/^(?:how much is (?:this|that) card|how much does (?:this|that) card cost|what is the (?:price|value) of (?:this|that) card)$/i.test(text))return 'how much is this card worth';
+ if(/^(?:what is that used for|what do i use (?:it|this|that) for)$/i.test(text))return 'what is this used for';
+ if(/^(?:what is the best move(?: here)?|what move should i play)$/i.test(text))return 'what should i move next';
+ if(/^read (?:me )?(?:the|this) (?:menu|document) (?:out loud|please)$/i.test(text))return /menu/i.test(text)?'read this menu':'read this document';
+ if(/^(?:(?:can|could|would) you (?:please )?)?(?:tell me )?what (?:i am looking at|this is|that is|you see in front of me)$/i.test(text))return 'what am i looking at';
+ if(/^(?:read (?:me )?(?:the |this )?(?:sign|label|page|document)|what does (?:this|the) (?:sign|label|page|document) say)$/i.test(text))return 'read this document';
+ if(/^(?:read (?:me )?(?:this |the )?menu|what is on (?:the|this) menu)$/i.test(text))return 'read this menu';
+ if(/^(?:which (?:dish|item) is (?:the )?least expensive|what is the least expensive (?:dish|item)|what costs (?:the )?least)$/i.test(text))return 'which item costs least';
+ if(/^(?:which (?:pokémon|pokemon) card (?:is this|am i holding)|identify (?:the|this) (?:pokemon|pokémon) card)$/i.test(text))return 'what pokémon card is this';
+ if(/^(?:what move (?:would you suggest|do you recommend)|what should i play next)$/i.test(text))return 'what should i move next';
+ if(/^(?:could you )?say (?:it|that) (?:once more|one more time)$/i.test(text))return 'repeat that';
+ return text;
+}
 function parse(text,score=1){
  const clarify={id:'clarify'};
  if(typeof text!=='string'||text.length>240||/[\x00-\x1f]/.test(text))return clarify;
  const normalized=text.trim().replace(/\s+/g,' ').replace(/[.?!]+$/,'').replace(/^(?:hey +)?jarvis[, :]+/i,'').replace(/^(?:please |(?:could|can|would) you (?:please )?(?=read |open |show |tell me |explain |take |stop |look |help |repeat |analy[sz]e ))/i,'').replace(/’/g,"'").replace(/\bwhat's\b/ig,'what is').replace(/\bi'm\b/ig,'i am');
+ const question=localQuestion(normalized);
  const urgent=['lock','emergency','stop','cancel','cameraOff'];
  for(const {id,match} of commands){
-  const hit=match.exec(normalized);
+  const hit=match.exec(question);
   if(hit){
    if(!urgent.includes(id)&&(!Number.isFinite(score)||score<0.85||score>1))return clarify;
-   return {id,arg:hit[1]||'',text:normalized};
+   return {id,arg:hit[1]||'',text:question};
   }
  }
  if(!Number.isFinite(score)||score<0.85||score>1||/\b(?:lock|unlock|stop|authorize|confirm|approve|send|delete|buy|password|passcode|transfer|share|pay|open|cancel)\b/i.test(normalized))return clarify;
