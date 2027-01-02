@@ -1444,6 +1444,65 @@ async function runC01({binding,role,port,signal,current}){
  }
 }
 // First control frame on the *existing* authenticated C01 socket. No reconnect or background activity.
+// Foreground Check PC only. The existing authenticated service verifies the
+// session, pairing and allowance independently. No images or audio on this path.
+const pcRequests=Object.freeze(['visible','allow','displayed','offer','verify','commit']);
+let currentPC;
+const pcUsage={attempts:0,blocked:0,sent:0,bytes:0};
+function pcRecord(event){
+ if(event.outcome==='requested')pcUsage.attempts++;
+ if(event.outcome==='sent'){pcUsage.sent++;pcUsage.bytes+=event.bytes}
+ if(event.outcome==='blocked'){pcUsage.blocked++;showPcNotice()}
+}
+function showPcNotice(){if(checkButton.isConnected)checkButton.title='PC traffic blocked. Close Vision and verify access.'}
+function openPcControl(path,protocol,signal,current,record){
+ const ok=b=>{if(!b)throw Error('C01_CONTROL')};
+ const pathOK=path==='wss://jarvis-auth-staging.hlao-xiong.workers.dev/v1/private/vision/hud';
+ ok(!currentPC&&pathOK&&protocol===signalProtocol&&!signal.aborted&&current()===true);
+ const start=performance.now(),wall=Date.now();
+ const raw=new WebSocket(path,protocol);
+ let index=0,nonce,channel,closed=false,last=0;
+ const log=(id,bytes,outcome)=>{
+  try{record?.({app:'vision',operation:'pc-'+id,purpose:'owner-pc-check',trigger:id==='open'?'manual':'foreground',
+    at:Date.now(),elapsed:Math.round(performance.now()-start),bytes,outcome})}catch{}
+ };
+ function close(){
+  if(closed)return;
+  closed=true;nonce=channel=null;signal.removeEventListener('abort',close);
+  raw.removeEventListener('close',close);raw.removeEventListener('error',close);
+  if(currentPC===raw)currentPC=null;
+  try{raw.close()}catch{}
+  log('close',0,'closed')
+ }
+ currentPC=raw;
+ signal.addEventListener('abort',close,{once:true});
+ raw.addEventListener('close',close,{once:true});raw.addEventListener('error',close,{once:true});
+ log('open',0,'requested');
+ return Object.freeze({close,
+  get readyState(){return closed?3:raw.readyState},get protocol(){return raw.protocol},get extensions(){return raw.extensions},
+  get url(){return raw.url},get bufferedAmount(){return raw.bufferedAmount},
+  addEventListener:(...a)=>raw.addEventListener(...a),removeEventListener:(...a)=>raw.removeEventListener(...a),
+  send(text){
+   const op=pcRequests[index];
+   try{
+    const elapsed=performance.now()-start;
+    ok(op&&!closed&&currentPC===raw&&!signal.aborted&&current()===true&&raw.readyState===1&&
+     raw.protocol===protocol&&raw.url===path&&!raw.extensions&&Date.now()>=wall&&elapsed>=last&&
+     typeof text==='string'&&text.length<=(index<3?160:9300)&&raw.bufferedAmount<=(index<3?0:9300));
+    const bytes=new TextEncoder().encode(text).length;
+    ok(bytes<=(index<3?160:9300));
+    const a=JSON.parse(text);
+    ok(Array.isArray(a)&&typeof a[1]==='string'&&/^[a-f0-9]{64}$/.test(a[1])&&JSON.stringify(a)===text);
+    if(index<3){
+     ok(a.length===3&&a[0]==='glasses'&&a[2]===op&&(!nonce||a[1]===nonce));nonce=a[1]
+    }else{
+     ok(a[0]===op&&a[1]!==nonce&&(!channel||a[1]===channel));channel=a[1]
+    }
+    last=elapsed;index++;raw.send(text);log(op,bytes,'sent')
+   }catch{log(op||'unexpected',0,'blocked');close();throw Error('C01_CONTROL')}
+  }
+ })
+}
 function checkOpening(raw,now){
  if(typeof raw!=='string'||raw.length>150)throw Error('C01_HEADER');
  const x=JSON.parse(raw);
@@ -1455,19 +1514,51 @@ function checkOpening(raw,now){
 // Waiting is not authorization. Only checkOpening may accept a machine grant.
 function waitForPc(socket,signal,valid,show,path){
  return new Promise((resolve,reject)=>{
-  let timer,tick,done=false,phase=0,previous=0;
+  let timer,tick,done=false,phase=0,previous=0,ready=false,answer,restore,opened=0,acknowledge;
+  const clearPrompt=()=>{restore?.();restore=undefined;answer=undefined};
+  function readyPrompt(x,raw){
+   if(phase||ready||restore||x.length!==4||JSON.stringify(x)!==raw||x[1]!=='glasses'||typeof x[2]!=='string'||!/^[a-f0-9]{64}$/.test(x[2])||x[3]!==120000)throw Error();
+   const button=checkButton,label=button.textContent;
+   const eligible=()=>!done&&valid()&&button.isConnected&&!button.disabled&&socket.readyState===1&&socket.url===path&&socket.protocol===signalProtocol&&!socket.extensions;
+   const send=decision=>{
+    if(!eligible()||socket.bufferedAmount!==0||previous()<=0)throw Error();
+    socket.send(JSON.stringify(['glasses',x[2],decision]))
+   };
+   const confirm=e=>{
+    e.stopImmediatePropagation();e.preventDefault();
+    if(!opened||!e.isTrusted||e.timeStamp<opened)return;
+    try{
+     if(!answer||!eligible())throw Error();
+     send('allow');acknowledge=()=>send('displayed');ready=true;clearPrompt();arm(7500);show('PC check confirmed. Waiting for Phone Hub…')
+    }catch{fail()}
+   };
+   restore=()=>{button.removeEventListener('click',confirm,true);button.textContent=label};
+   button.addEventListener('click',confirm,true);
+   button.textContent='Confirm PC check';
+   button.focus({preventScroll:true});button.scrollIntoView({block:'center'});
+   show('Confirm the PC connection test. No camera.');
+   requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    if(done||!restore)return;
+    try{
+     const box=button.getBoundingClientRect();
+     if(!eligible()||box.height<=0||box.top<0||box.bottom>innerHeight||previous()<=0)throw Error();
+     opened=performance.now();answer=true;arm(120000);send('visible')
+    }catch{fail()}
+   }))
+  }
   const finish=(data,reason)=>{
    if(done)return;
-   done=true;clearTimeout(timer);clearTimeout(tick);
+   done=true;clearPrompt();clearTimeout(timer);clearTimeout(tick);
    signal.removeEventListener('abort',fail);
    socket.removeEventListener('close',fail);socket.removeEventListener('error',fail);socket.removeEventListener('message',receive);
    if(data)resolve(data);else reject(Error(reason||'C01_HANDSHAKE'))
   };
   const fail=()=>finish(null),timeout=()=>finish(null,'C01_TIMEOUT');
-  function arm(ms){
+  function arm(ms,absolute){
    clearTimeout(timer);clearTimeout(tick);
    const wall=Date.now(),mono=performance.now();
-   let prior=ms;
+   if(absolute!==undefined)ms=Math.min(ms,absolute-wall);
+   let prior=ms,first=true;
    const left=()=>{
     const t=Date.now()-wall,m=performance.now()-mono;
     if(!valid()||t<0||m<0||!Number.isFinite(m))return 0;
@@ -1477,14 +1568,19 @@ function waitForPc(socket,signal,valid,show,path){
     if(done)return;
     try{
      const remain=left();
+     // Require usable time on first display only. Never reset a running clock.
+     if(first&&phase===2&&remain<60000)return finish(null,'C01_FRESH_APPROVAL');
+     first=false;
      if(!(remain>0))return timeout();
-     if(phase===2)show('Phone approval · '+Math.ceil(remain/1000)+' s');
+     if(answer&&(!checkButton.isConnected||checkButton.disabled))return fail();
+     if(answer)checkButton.textContent='Confirm PC · '+Math.ceil(remain/1000)+' s';
+     else if(phase===2)show('Phone approval · '+Math.ceil(remain/1000)+' s');
      else if(phase===1)show('Waiting for Phone Hub to show Allow.');
      tick=setTimeout(redraw,Math.min(1000,remain))
     }catch{fail()}
    };
    previous=left;timer=setTimeout(timeout,ms);
-   if(phase)redraw()
+   if(phase||answer)redraw()
   }
   function receive(e){
    try{
@@ -1492,13 +1588,20 @@ function waitForPc(socket,signal,valid,show,path){
     const raw=e.data;
     if(typeof raw!=='string'||raw.length>150)throw Error();
     const x=JSON.parse(raw);
+    if(Array.isArray(x)&&x[0]==='C01-ready-1')return readyPrompt(x,raw);
+    if(!ready)throw Error();
     if(Array.isArray(x)&&x[0]==='C01-wait-v1'){
      if(x.length!==4||JSON.stringify(x)!==raw||x[1]!==phase+1||phase>=2||
         !Number.isSafeInteger(x[2])||!Number.isSafeInteger(x[3])||x[3]-x[2]!==[30000,120000][phase]||
         x[2]>Date.now()||x[3]<=Date.now())throw Error();
-     phase++;arm(x[3]-Date.now());return
+     const remaining=x[3]-Date.now();
+     if(phase===1&&remaining<60000)return finish(null,'C01_FRESH_APPROVAL');
+     phase++;arm(remaining,x[3]);
+     // Same socket, once only. Display acknowledgement is never consent.
+     if(!done&&phase===2){acknowledge();acknowledge=undefined}
+     return
     }
-    if(phase===1)throw Error();
+    if(phase!==2)throw Error();
     finish(checkOpening(raw,Date.now()))
    }catch{finish(null,'C01_HEADER')}
   }
@@ -1513,7 +1616,7 @@ async function checkPc(signal,current,wearerConsent,show){
  const valid=()=>isSecureContext&&window===top&&!signal.aborted&&!document.hidden&&document.hasFocus()&&navigator.onLine&&current()===true;
  if(wearerConsent!==true||!valid())throw Error('C01_OFF');
  let socket;
- try{socket=new WebSocket(path,signalProtocol)}catch{throw Error('C01_SOCKET')}
+ try{socket=openPcControl(path,signalProtocol,signal,valid,pcRecord)}catch{throw Error('C01_SOCKET')}
  let stage='C01_HANDSHAKE';
  const stop=()=>{try{socket.close()}catch{}};
  try{
@@ -1529,7 +1632,7 @@ async function checkPc(signal,current,wearerConsent,show){
   return await runC01({role:'hud',binding,port,signal,current:valid})
  }catch(error){
    const code=error?.message;
-   if(['C01_HEADER','C01_TIMEOUT','C01_HANDSHAKE'].includes(code))throw error;
+   if(['C01_FRESH_APPROVAL','C01_HEADER','C01_TIMEOUT','C01_HANDSHAKE'].includes(code))throw error;
    throw Error(stage)
   }finally{stop()}
 }
@@ -1563,7 +1666,7 @@ async function checkPc(signal,current,wearerConsent,show){
        note.textContent='C01 Direct WebRTC · STUN. Setup '+r.setup+' ms. Reply '+r.ms+' ms. Closed.';
    }catch(err){
      if(eligible()){
-       const messages={C01_HEADER:'C01 Invalid or expired approval.',C01_SOCKET:'C01 Connection blocked.',C01_HANDSHAKE:'C01 Check PC and Phone Hub approval.',C01_TIMEOUT:'C01 PC did not answer in time.',C01_TRANSPORT:'C01 No verified direct link.'};
+       const messages={C01_FRESH_APPROVAL:'PC approval arrived late. Start a fresh check. Do not reuse approval.',C01_HEADER:'C01 Invalid or expired approval.',C01_SOCKET:'C01 Connection blocked.',C01_HANDSHAKE:'C01 Check PC and Phone Hub approval.',C01_TIMEOUT:'C01 PC did not answer in time.',C01_TRANSPORT:'C01 No verified direct link.'};
        note.textContent=(Object.hasOwn(messages,err?.message)?messages[err.message]:'C01 Stopped.')+' Local Vision available.'
      }
    }finally{
